@@ -69,13 +69,22 @@ void DrawExercise(const TypingSession& session, int top) {
         }
 
         const char character = session.Sentence()[index];
+        const Color glyphColor = current ? accent : kInk;
+        if (character == ' ') {
+            constexpr int markWidth = 22;
+            const int markX = static_cast<int>(x + (cellWidth - markWidth) / 2);
+            const int markY = static_cast<int>(cell.y) + 29;
+            DrawRectangle(markX, markY, 2, 8, glyphColor);
+            DrawRectangle(markX + markWidth - 2, markY, 2, 8, glyphColor);
+            DrawRectangle(markX, markY + 6, markWidth, 2, glyphColor);
+            continue;
+        }
+
         const char glyph[]{character, '\0'};
-        const char* label = character == ' ' ? "SPACE" : glyph;
-        const int fontSize = character == ' ' ? 12 : 32;
-        const int labelWidth = MeasureText(label, fontSize);
+        constexpr int fontSize = 32;
+        const int labelWidth = MeasureText(glyph, fontSize);
         const int labelY = static_cast<int>(cell.y + (cell.height - fontSize) / 2);
-        DrawText(label, static_cast<int>(x + (cellWidth - labelWidth) / 2), labelY, fontSize,
-                 current ? accent : kInk);
+        DrawText(glyph, static_cast<int>(x + (cellWidth - labelWidth) / 2), labelY, fontSize, glyphColor);
     }
 
     std::string hint = "Sentence complete!";
