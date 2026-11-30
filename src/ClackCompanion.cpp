@@ -113,18 +113,10 @@ void ClackCompanion::Update(void* gameWindow) {
     }
 
     const auto pet = static_cast<HWND>(window_);
-    const int outside = GetSystemMetrics(SM_XVIRTUALSCREEN) +
-                        GetSystemMetrics(SM_CXVIRTUALSCREEN) + 20;
-    RECT native{};
-    if (GetWindowRect(pet, &native) && native.left != outside) {
-        // Leave the source at its native size so WebView2 can keep rendering.
-        SetWindowPos(pet, HWND_NOTOPMOST, outside, native.top, 0, 0,
-                     SWP_NOACTIVATE | SWP_NOSIZE);
-    }
-
     RECT client{};
+    POINT gameOrigin{};
     SIZE sourceSize{};
-    if (!GetClientRect(game, &client) ||
+    if (!GetClientRect(game, &client) || !ClientToScreen(game, &gameOrigin) ||
         FAILED(DwmQueryThumbnailSourceSize(thumbnail_, &sourceSize)) ||
         sourceSize.cx <= 0 || sourceSize.cy <= 0) {
         return;
@@ -142,5 +134,26 @@ void ClackCompanion::Update(void* gameWindow) {
     const int left = (client.right - width) / 2;
     const int top = MulDiv(62, client.right, 960);
     properties.rcDestination = {left, top, left + width, top + height};
+    if (!properties.fVisible) {
+        if (IsWindowVisible(pet)) {
+            ShowWindow(pet, SW_HIDE);
+        }
+    } else {
+        // Align the original canvas with its preview so global mouse coordinates
+        // reach both sides of the cat. The game covers the original window.
+        const int x = gameOrigin.x + client.right / 2 -
+                      (properties.rcSource.left + properties.rcSource.right) / 2;
+        const int y = gameOrigin.y + top + height / 2 -
+                      (properties.rcSource.top + properties.rcSource.bottom) / 2;
+        RECT native{};
+        if (!GetWindowRect(pet, &native) || native.left != x || native.top != y ||
+            GetWindow(pet, GW_HWNDPREV) != game || !IsWindowVisible(pet)) {
+            if (GetWindowLongPtrW(pet, GWL_EXSTYLE) & WS_EX_TOPMOST) {
+                SetWindowPos(pet, HWND_NOTOPMOST, 0, 0, 0, 0,
+                             SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+            }
+            SetWindowPos(pet, game, x, y, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        }
+    }
     DwmUpdateThumbnailProperties(thumbnail_, &properties);
 }

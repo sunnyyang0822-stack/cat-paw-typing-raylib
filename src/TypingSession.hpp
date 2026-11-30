@@ -14,7 +14,8 @@ public:
         if (Complete() || character < ' ' || character > '~') {
             return InputResult::Ignored;
         }
-        incorrect_ = character != sentence_[next_];
+        lastCharacter_ = static_cast<char>(character);
+        incorrect_ = lastCharacter_ != sentence_[next_];
         if (incorrect_) {
             return InputResult::Incorrect;
         }
@@ -24,11 +25,13 @@ public:
 
     const std::string& Sentence() const { return sentence_; }
     std::size_t Next() const { return next_; }
+    char LastCharacter() const { return lastCharacter_; }
     bool Incorrect() const { return incorrect_; }
     bool Complete() const { return next_ == sentence_.size(); }
 
 private:
     std::string sentence_;
     std::size_t next_ = 0;
+    char lastCharacter_ = '\0';
     bool incorrect_ = false;
 };

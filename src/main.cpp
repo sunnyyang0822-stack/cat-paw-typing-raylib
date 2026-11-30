@@ -3,6 +3,7 @@
 #include "raylib.h"
 
 #include <optional>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -11,7 +12,7 @@ constexpr int kHeight = 638;
 constexpr int kCenter = kWidth / 2;
 constexpr int kCardTop = 412;
 constexpr int kCardHeight = 187;
-constexpr char kSentence[] = "a cat naps.";
+constexpr char kSentence[] = "Can cats nap?";
 
 constexpr Color kInk{44, 53, 42, 255};
 constexpr Color kGreen{34, 83, 65, 255};
@@ -27,6 +28,24 @@ void DrawRoom() {
     DrawLine(46, 53, 914, 53, {199, 178, 138, 255});
 }
 
+std::string CharacterName(char character) {
+    switch (character) {
+        case ' ': return "Space";
+        case '?': return "question mark";
+        case '/': return "slash";
+        case '-': return "hyphen";
+        case '_': return "underscore";
+        case '.': return "period";
+        default: break;
+    }
+    if (character >= 'A' && character <= 'Z') {
+        return std::string("uppercase ") + character;
+    }
+    if (character >= 'a' && character <= 'z') {
+        return std::string("lowercase ") + character;
+    }
+    return std::string(1, character);
+}
 void DrawExercise(const TypingSession& session, int top) {
     DrawRectangle(46, top, 868, kCardHeight, kPaper);
     DrawRectangleLines(46, top, 868, kCardHeight, {202, 180, 142, 255});
@@ -50,30 +69,31 @@ void DrawExercise(const TypingSession& session, int top) {
         }
 
         const char character = session.Sentence()[index];
-        if (character == ' ') {
-            const float spaceY = cell.y + 36;
-            DrawLineEx({x + 15, spaceY}, {x + 33, spaceY}, 2, current ? accent : kMuted);
-        } else {
-            const char glyph[]{character, '\0'};
-            const int glyphWidth = MeasureText(glyph, 32);
-            DrawText(glyph, static_cast<int>(x + (cellWidth - glyphWidth) / 2), top + 71, 32,
-                     current ? accent : kInk);
-        }
+        const char glyph[]{character, '\0'};
+        const char* label = character == ' ' ? "SPACE" : glyph;
+        const int fontSize = character == ' ' ? 12 : 32;
+        const int labelWidth = MeasureText(label, fontSize);
+        const int labelY = static_cast<int>(cell.y + (cell.height - fontSize) / 2);
+        DrawText(label, static_cast<int>(x + (cellWidth - labelWidth) / 2), labelY, fontSize,
+                 current ? accent : kInk);
     }
 
-    const char* hint = "Type the highlighted character.";
-    Color hintColor = kMuted;
-    if (session.Complete()) {
-        hint = "Sentence complete!";
-        hintColor = kGreen;
-    } else if (session.Incorrect()) {
-        hint = "Try the highlighted character again.";
-        hintColor = kError;
-    } else if (session.Sentence()[session.Next()] == ' ') {
-        hint = "Press Space.";
-        hintColor = kGreen;
+    std::string hint = "Sentence complete!";
+    Color hintColor = kGreen;
+    if (!session.Complete()) {
+        const char expected = session.Sentence()[session.Next()];
+        const std::string target = CharacterName(expected);
+        if (session.Incorrect()) {
+            hint = "Typed " + CharacterName(session.LastCharacter()) + ". Expected " + target + ".";
+            hintColor = kError;
+        } else if (expected == ' ') {
+            hint = "Press Space.";
+        } else {
+            hint = "Type " + target + ".";
+            hintColor = kMuted;
+        }
     }
-    DrawText(hint, 72, top + 146, 18, hintColor);
+    DrawText(hint.c_str(), 72, top + 146, 18, hintColor);
 }
 }  // namespace
 
