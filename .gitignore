@@ -1,0 +1,12 @@
+# 课程原始材料
+/AI编程任务.pptx
+/CPP01A 课程介绍_教学大纲与学习规划.pdf
+
+# 本地构建产物
+/build/
+/out/
+/.vs/
+/cmake-build-*/
+*.exe
+*.obj
+*.pdb
