@@ -2,11 +2,15 @@
 #include "TypingSession.hpp"
 #include "raylib.h"
 
+#include <optional>
+#include <string_view>
+
 namespace {
 constexpr int kWidth = 960;
 constexpr int kHeight = 638;
 constexpr int kCenter = kWidth / 2;
 constexpr int kCardTop = 412;
+constexpr int kCardHeight = 187;
 constexpr char kSentence[] = "a cat naps.";
 
 constexpr Color kInk{44, 53, 42, 255};
@@ -23,12 +27,12 @@ void DrawRoom() {
     DrawLine(46, 53, 914, 53, {199, 178, 138, 255});
 }
 
-void DrawExercise(const TypingSession& session) {
-    DrawRectangle(46, kCardTop, 868, 187, kPaper);
-    DrawRectangleLines(46, kCardTop, 868, 187, {202, 180, 142, 255});
-    DrawText("Type the sentence", 72, kCardTop + 20, 22, kInk);
+void DrawExercise(const TypingSession& session, int top) {
+    DrawRectangle(46, top, 868, kCardHeight, kPaper);
+    DrawRectangleLines(46, top, 868, kCardHeight, {202, 180, 142, 255});
+    DrawText("Type the sentence", 72, top + 20, 22, kInk);
     DrawText(TextFormat("%d / %d", static_cast<int>(session.Next()),
-                        static_cast<int>(session.Sentence().size())), 828, kCardTop + 21, 18, kMuted);
+                        static_cast<int>(session.Sentence().size())), 828, top + 21, 18, kMuted);
 
     constexpr float cellWidth = 48;
     constexpr float cellGap = 7;
@@ -38,7 +42,7 @@ void DrawExercise(const TypingSession& session) {
         const bool done = index < session.Next();
         const bool wrong = current && session.Incorrect();
         const float x = (kWidth - stripWidth) / 2 + index * (cellWidth + cellGap);
-        const Rectangle cell{x, kCardTop + 61, cellWidth, 55};
+        const Rectangle cell{x, static_cast<float>(top + 61), cellWidth, 55};
         const Color accent = wrong ? kError : kGreen;
         DrawRectangleRec(cell, done ? kLightGreen : Color{246, 233, 202, 255});
         if (current) {
@@ -47,11 +51,12 @@ void DrawExercise(const TypingSession& session) {
 
         const char character = session.Sentence()[index];
         if (character == ' ') {
-            DrawLineEx({x + 15, kCardTop + 97}, {x + 33, kCardTop + 97}, 2, current ? accent : kMuted);
+            const float spaceY = cell.y + 36;
+            DrawLineEx({x + 15, spaceY}, {x + 33, spaceY}, 2, current ? accent : kMuted);
         } else {
             const char glyph[]{character, '\0'};
             const int glyphWidth = MeasureText(glyph, 32);
-            DrawText(glyph, static_cast<int>(x + (cellWidth - glyphWidth) / 2), kCardTop + 71, 32,
+            DrawText(glyph, static_cast<int>(x + (cellWidth - glyphWidth) / 2), top + 71, 32,
                      current ? accent : kInk);
         }
     }
@@ -68,33 +73,40 @@ void DrawExercise(const TypingSession& session) {
         hint = "Press Space.";
         hintColor = kGreen;
     }
-    DrawText(hint, 72, kCardTop + 146, 18, hintColor);
+    DrawText(hint, 72, top + 146, 18, hintColor);
 }
 }  // namespace
 
-int main() {
+int main(int argc, char* argv[]) {
+    const bool practiceOnly = argc > 1 && std::string_view(argv[1]) == "--practice-only";
     InitWindow(kWidth, kHeight, "Cat Paw Typing");
     SetTargetFPS(60);
 
     {
         TypingSession session(kSentence);
-        ClackCompanion companion;
+        std::optional<ClackCompanion> companion;
+        if (!practiceOnly) {
+            companion.emplace();
+        }
+        const int exerciseTop = practiceOnly ? (kHeight - kCardHeight) / 2 : kCardTop;
 
         while (!WindowShouldClose()) {
             for (int character = GetCharPressed(); character != 0; character = GetCharPressed()) {
                 session.Submit(character);
             }
-            companion.Update(GetWindowHandle());
+            if (companion) {
+                companion->Update(GetWindowHandle());
+            }
 
             BeginDrawing();
             DrawRoom();
-            if (!companion.Ready()) {
-                const char* status = companion.Starting()
+            if (companion && !companion->Ready()) {
+                const char* status = companion->Starting()
                     ? "Starting Clack-Clack..."
                     : "Clack-Clack is unavailable. See the README.";
                 DrawText(status, kCenter - MeasureText(status, 18) / 2, 220, 18, kMuted);
             }
-            DrawExercise(session);
+            DrawExercise(session, exerciseTop);
             EndDrawing();
         }
     }

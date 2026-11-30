@@ -2,7 +2,20 @@
 
 《猫爪打字练习》是《面向对象程序设计》课程的期末项目。练习模块使用 C++ 和 raylib，面向在 Windows 上练习英文输入的初学者。
 
-## 运行 Windows 原型
+## 课程提交与独立验收
+
+本项目自编运行时代码统一使用 **C++17**。练习状态、字符判定、进度和界面由 C++ 实现，使用 raylib 绘制。Windows 窗口与进程管理也使用 C++。PowerShell 用于下载依赖和调用编译器。
+
+课程验收可以只运行练习。此模式只需要 64 位 MinGW-w64 和 raylib，构建时会按需下载 raylib。它使用与完整版本相同的练习逻辑。
+
+```powershell
+.\build-windows.ps1
+.\build\windows\CatPawTyping.exe --practice-only
+```
+
+Clack-Clack 是可选第三方程序，负责提供原版猫、键盘画面与跟随效果。课程展示中应标明这一来源；计时、正确率和重开等后续练习功能由本项目的 C++ 实现。
+
+## 运行带原版猫的 Windows 原型
 
 准备 64 位 MinGW-w64 和 7-Zip，把 `g++.exe` 与 `7z.exe` 加入 `PATH`。如果 Clack-Clack 已在桌面单独运行，请先退出该程序。在项目根目录的 PowerShell 运行：
 
