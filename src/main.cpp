@@ -1,15 +1,12 @@
-#include "Cat.hpp"
-#include "Keyboard.hpp"
+#include "ClackCompanion.hpp"
 #include "TypingSession.hpp"
+#include "raylib.h"
 
 namespace {
 constexpr int kWidth = 960;
 constexpr int kHeight = 638;
 constexpr int kCenter = kWidth / 2;
-constexpr int kCatFloor = 215;
-constexpr int kKeyboardTop = 228;
 constexpr int kCardTop = 412;
-constexpr int kStride = 8;
 constexpr char kSentence[] = "a cat naps.";
 
 constexpr Color kInk{44, 53, 42, 255};
@@ -18,15 +15,12 @@ constexpr Color kLightGreen{221, 232, 212, 255};
 constexpr Color kMuted{91, 92, 72, 255};
 constexpr Color kWall{248, 234, 204, 255};
 constexpr Color kPaper{255, 246, 225, 255};
-
 constexpr Color kError{175, 50, 36, 255};
 
 void DrawRoom() {
     ClearBackground(kWall);
     DrawText("CAT PAW TYPING", 46, 26, 18, kGreen);
     DrawLine(46, 53, 914, 53, {199, 178, 138, 255});
-
-    DrawRectangle(kCenter - 350, kKeyboardTop - 6, 700, 168, {237, 218, 179, 255});
 }
 
 void DrawExercise(const TypingSession& session) {
@@ -62,7 +56,7 @@ void DrawExercise(const TypingSession& session) {
         }
     }
 
-    const char* hint = "Each correct character moves the cat one step.";
+    const char* hint = "Type the highlighted character.";
     Color hintColor = kMuted;
     if (session.Complete()) {
         hint = "Sentence complete!";
@@ -82,28 +76,27 @@ int main() {
     InitWindow(kWidth, kHeight, "Cat Paw Typing");
     SetTargetFPS(60);
 
-    TypingSession session(kSentence);
-    Cat cat(kCenter, kCatFloor, kStride);
-    Keyboard keyboard;
+    {
+        TypingSession session(kSentence);
+        ClackCompanion companion;
 
-    while (!WindowShouldClose()) {
-        for (int character = GetCharPressed(); character != 0; character = GetCharPressed()) {
-            if (session.Submit(character) == InputResult::Correct) {
-                cat.Step();
+        while (!WindowShouldClose()) {
+            for (int character = GetCharPressed(); character != 0; character = GetCharPressed()) {
+                session.Submit(character);
             }
+            companion.Update(GetWindowHandle());
+
+            BeginDrawing();
+            DrawRoom();
+            if (!companion.Ready()) {
+                const char* status = companion.Starting()
+                    ? "Starting Clack-Clack..."
+                    : "Clack-Clack is unavailable. See the README.";
+                DrawText(status, kCenter - MeasureText(status, 18) / 2, 220, 18, kMuted);
+            }
+            DrawExercise(session);
+            EndDrawing();
         }
-
-        keyboard.Update();
-        const Vector2 gaze = IsWindowFocused() && IsCursorOnScreen()
-            ? GetMousePosition()
-            : Vector2{kCenter, kCatFloor - 68};
-
-        BeginDrawing();
-        DrawRoom();
-        keyboard.Draw(kCenter, kKeyboardTop);
-        cat.Draw(gaze, keyboard.LeftActive(), keyboard.RightActive());
-        DrawExercise(session);
-        EndDrawing();
     }
 
     CloseWindow();
