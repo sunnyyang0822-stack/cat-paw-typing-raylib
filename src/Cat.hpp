@@ -2,6 +2,9 @@
 
 #include "raylib.h"
 
+#include <algorithm>
+#include <initializer_list>
+
 class Cat {
 public:
     Cat(int startX, int floorY, int stride)
@@ -9,7 +12,7 @@ public:
 
     void Step() { x_ += stride_; }
 
-    void Draw() const {
+    void Draw(Vector2 gaze, bool leftPressed, bool rightPressed) const {
         constexpr Color outline{50, 57, 65, 255};
         constexpr Color fur{116, 143, 153, 255};
         constexpr Color lightFur{203, 214, 208, 255};
@@ -36,20 +39,33 @@ public:
         DrawCircle(x_ + 9, floorY_ - 66, 28, outline);
         DrawCircle(x_ + 9, floorY_ - 67, 25, fur);
         DrawEllipse(x_ + 24, floorY_ - 57, 12, 9, lightFur);
-        DrawCircle(x_ + 13, floorY_ - 68, 3, outline);
-        DrawCircle(x_ + 29, floorY_ - 68, 3, outline);
+        const float lookX = std::clamp((gaze.x - x_) / 70.0f, -2.2f, 2.2f);
+        const float lookY = std::clamp((gaze.y - (floorY_ - 68)) / 65.0f, -2.2f, 2.2f);
+        for (const float eyeX : {13.0f, 29.0f}) {
+            DrawCircleV(At(eyeX, -68), 5, outline);
+            DrawCircleV(At(eyeX, -68), 4, lightFur);
+            DrawCircleV(At(eyeX + lookX, -68 + lookY), 2, outline);
+        }
         DrawCircle(x_ + 33, floorY_ - 60, 2, outline);
 
         DrawLineEx(At(-9, -47), At(25, -42), 6, scarf);
         DrawTriangle(At(11, -43), At(19, -30), At(30, -41), scarf);
 
-        DrawEllipse(x_ - 22, floorY_ - 6, 12, 6, outline);
-        DrawEllipse(x_ + 16, floorY_ - 6, 12, 6, outline);
-        DrawEllipse(x_ - 21, floorY_ - 6, 9, 4, fur);
-        DrawEllipse(x_ + 17, floorY_ - 6, 9, 4, lightFur);
+        DrawPaw(-22, leftPressed, outline, fur);
+        DrawPaw(16, rightPressed, outline, lightFur);
     }
 
 private:
+    void DrawPaw(int offsetX, bool pressed, Color outline, Color fur) const {
+        const int pawY = pressed ? 8 : -6;
+        if (pressed) {
+            DrawLineEx(At(offsetX, -23), At(offsetX, pawY), 12, outline);
+            DrawLineEx(At(offsetX, -23), At(offsetX, pawY), 7, fur);
+        }
+        DrawEllipse(x_ + offsetX, floorY_ + pawY, 12, 6, outline);
+        DrawEllipse(x_ + offsetX, floorY_ + pawY, 9, 4, fur);
+    }
+
     Vector2 At(float offsetX, float offsetY) const {
         return {x_ + offsetX, floorY_ + offsetY};
     }
