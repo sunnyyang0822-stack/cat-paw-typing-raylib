@@ -1,5 +1,23 @@
 #pragma once
 
+#include <array>
+#include <chrono>
+
+struct DesktopWorkArea {
+    int x;
+    int y;
+    int width;
+    int height;
+};
+
+DesktopWorkArea GetDesktopWorkArea();
+
+enum class CatBreed { Black, Siamese, Huangzongzi };
+enum class CatSetting {
+    Breed, Handover, DuelVoice, ReducedMotion, Paused, KeyBubbles, KeyLabels, Privacy, Count
+};
+enum class SettingChange { Idle, Applying, Failed };
+
 class ClackCompanion {
 public:
     ClackCompanion();
@@ -7,14 +25,32 @@ public:
     ClackCompanion(const ClackCompanion&) = delete;
     ClackCompanion& operator=(const ClackCompanion&) = delete;
 
-    void Update(void* gameWindow);
+    void Update(void* gameWindow, int previewTop, int previewHeight);
     bool Ready() const { return thumbnail_ != nullptr; }
     bool Starting() const;
+    int Preference(CatSetting setting) const { return preferences_[static_cast<int>(setting)]; }
+    SettingChange SettingsStatus() const { return settingsStatus_; }
+    void SetPreference(CatSetting setting, int value);
 
 private:
+    void Start();
+    void Stop();
+    void ReadPreferences();
+    void UpdateSettings(void* gameWindow);
+    std::array<int, static_cast<int>(CatSetting::Count)> preferences_{
+        0, 1, 1, 0, 0, 1, 1, 0
+    };
+    std::chrono::steady_clock::time_point nextSettingsRead_{};
     void* process_ = nullptr;
     void* window_ = nullptr;
     void* thumbnail_ = nullptr;
+    void* settingsWindow_ = nullptr;
+    void* settingsHook_ = nullptr;
+    CatSetting requestedSetting_ = CatSetting::Breed;
+    int requestedValue_ = 0;
+    SettingChange settingsStatus_ = SettingChange::Idle;
+    bool commandSent_ = false;
+    std::chrono::steady_clock::time_point settingsDeadline_{};
     int originalX_ = 0;
     int originalY_ = 0;
 };

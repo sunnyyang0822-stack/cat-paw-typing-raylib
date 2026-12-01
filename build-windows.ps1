@@ -2,6 +2,48 @@ param([switch]$WithClackClack)
 
 $ErrorActionPreference = 'Stop'
 
+function Export-OriginalKeyboardSounds([string]$Original) {
+    $exe = Join-Path $Original 'clack-clack.exe'
+    $sounds = @(
+        @{ Name = 'mx-clear.wav'; Offset = 0x413e22; Length = 7127; Hash = '414e4468cb3eb26029a8df72b2ca37dbc8b5d270f9806357e4fae3e0893b940b' },
+        @{ Name = 'mx-blue.wav'; Offset = 0x412dcb; Length = 4154; Hash = '269874f42d4b19145e6111c5d852e18b017c041251c24fb251a68b53f8a25268' }
+    )
+    $audio = Join-Path $Original 'keyboard-audio'
+    $pending = @($sounds | Where-Object {
+        $path = Join-Path $audio $_.Name
+        -not (Test-Path -LiteralPath $path) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $_.Hash
+    })
+    if ($pending.Count -eq 0) { return }
+
+    $exeHash = '8957eb14bb1c77edccc83658aa841038e289a060748ef84eef92e763f69ddd42'
+    if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ine $exeHash) {
+        throw 'The Clack-Clack executable does not match v0.2.35. Keyboard audio extraction requires that release.'
+    }
+    if (-not ('System.IO.Compression.BrotliStream' -as [type])) {
+        throw 'Run build-windows.ps1 -WithClackClack in PowerShell 7 to unpack the original keyboard recordings.'
+    }
+    New-Item -ItemType Directory -Path $audio -Force | Out-Null
+    $bytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $exe).Path)
+    foreach ($sound in $pending) {
+        $compressed = [IO.MemoryStream]::new($bytes, $sound.Offset, $sound.Length, $false)
+        $decoded = [IO.MemoryStream]::new()
+        $stream = [IO.Compression.BrotliStream]::new($compressed, [IO.Compression.CompressionMode]::Decompress)
+        try {
+            $stream.CopyTo($decoded)
+            $wav = $decoded.ToArray()
+            $decoded.Position = 0
+            if ((Get-FileHash -InputStream $decoded -Algorithm SHA256).Hash -ine $sound.Hash) {
+                throw "Original keyboard recording checksum mismatch for $($sound.Name)."
+            }
+            [IO.File]::WriteAllBytes((Join-Path $audio $sound.Name), $wav)
+        } finally {
+            $stream.Dispose()
+            $compressed.Dispose()
+            $decoded.Dispose()
+        }
+    }
+}
+
 Push-Location -LiteralPath $PSScriptRoot
 try {
     $compiler = Get-Command 'g++.exe' -CommandType Application -ErrorAction SilentlyContinue
@@ -54,9 +96,11 @@ try {
                 throw "Could not unpack Clack-Clack (exit code $LASTEXITCODE)."
             }
         }
+        Export-OriginalKeyboardSounds $original
     }
     & $compiler.Source '-std=c++17' '-Wall' '-Wextra' '-Wpedantic' '-O2' '-mwindows' '-static' `
-        "-I$raylib/include" 'src/main.cpp' 'src/ClackCompanion.cpp' "$raylib/lib/libraylib.a" '-lopengl32' '-lgdi32' '-lwinmm' '-ldwmapi' `
+        "-I$raylib/include" 'src/main.cpp' 'src/ClackCompanion.cpp' 'src/WindowsInput.cpp' 'src/PracticeAudio.cpp' "$raylib/lib/libraylib.a" `
+        '-lopengl32' '-lgdi32' '-lwinmm' '-ldwmapi' '-lcomctl32' '-limm32' '-lole32' '-loleaut32' '-luuid' `
         '-o' "$output/CatPawTyping.exe"
     if ($LASTEXITCODE -ne 0) {
         throw "C++ build failed with exit code $LASTEXITCODE."
