@@ -37,6 +37,28 @@ private:
     std::size_t next_ = 0;
 };
 
+inline constexpr std::string_view kCustomPromptId = "custom";
+
+// Keep the prompt and its text at stable addresses for the round and its replays.
+class CustomSentenceProvider final : public SentenceProvider {
+public:
+    CustomSentenceProvider(PracticeLanguage language, std::u32string text)
+        : text_(std::move(text)), prompt_{kCustomPromptId, language, text_} {}
+    CustomSentenceProvider(const CustomSentenceProvider&) = delete;
+    CustomSentenceProvider& operator=(const CustomSentenceProvider&) = delete;
+
+    const PracticePrompt* NextSentence() override {
+        if (delivered_) return nullptr;
+        delivered_ = true;
+        return &prompt_;
+    }
+
+private:
+    const std::u32string text_;
+    const PracticePrompt prompt_;
+    bool delivered_ = false;
+};
+
 struct MistakeTarget {
     char32_t character;
     std::size_t count;

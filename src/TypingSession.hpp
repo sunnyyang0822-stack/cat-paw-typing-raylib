@@ -24,11 +24,13 @@ public:
         : sentence_(std::move(sentence)), typed_(sentence_.size(), U'\0') {}
 
     InputResult Submit(char32_t character) {
-        if (Complete() || character < U' ' || (character >= 0x7f && character <= 0x9f) ||
+        if (Complete()) return InputResult::Ignored;
+        const char32_t expected = sentence_[next_];
+        if ((character < U' ' && !(character == U'\n' && expected == U'\n')) ||
+            (character >= 0x7f && character <= 0x9f) ||
             (character >= 0xd800 && character <= 0xdfff) || character > 0x10ffff) {
             return InputResult::Ignored;
         }
-        const char32_t expected = sentence_[next_];
         const auto now = Clock::now();
         if (!startedAt_) {
             startedAt_ = now;

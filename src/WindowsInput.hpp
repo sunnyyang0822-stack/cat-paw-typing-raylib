@@ -1,6 +1,12 @@
 #pragma once
 
+#include <filesystem>
 #include <string>
+
+struct PracticeFileSelection {
+    std::filesystem::path path;
+    bool failed = false;
+};
 
 class WindowsInput {
 public:
@@ -12,6 +18,7 @@ public:
     void EnterChinese();
     void LeaveChinese();
     static bool CapsLockOn();
+    PracticeFileSelection SelectPracticeFile() const;
     bool BlocksCommands() const { return composing_ || !observedPinyin_.empty() || imeActivity_; }
     const std::string& Pinyin() const { return pinyin_.empty() ? observedPinyin_ : pinyin_; }
     int KeyPresses() const { return keyPresses_; }

@@ -1,0 +1,48 @@
+#include "../src/CustomPractice.hpp"
+#include "../src/SentenceProvider.hpp"
+#include "../src/WindowsPracticeImport.hpp"
+
+#include <cassert>
+#include <filesystem>
+
+int main() {
+    std::u32string text = U"unchanged";
+    assert(DecodePracticeText("\xef\xbb\xbf" "A\r\nB\rC\nD", text) == TextLoadResult::Loaded);
+    assert(text == U"A\nB\nC\nD");
+    for (const char* invalid : {"\xc0\x80", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xe4\xb8", "\x80"}) {
+        assert(DecodePracticeText(invalid, text) == TextLoadResult::InvalidUtf8);
+        assert(text == U"A\nB\nC\nD");
+    }
+    assert(IsPracticeWhitespace(U'\u3000'));
+    assert(IsCustomCharacter(PracticeLanguage::Chinese, U'，'));
+    assert(IsCustomCharacter(PracticeLanguage::Chinese, U' '));
+    assert(!IsCustomCharacter(PracticeLanguage::English, U'猫'));
+    assert(!IsCustomCharacter(PracticeLanguage::Chinese, U'🙂'));
+    assert(!IsCustomCharacter(PracticeLanguage::English, U'\t'));
+
+    const std::filesystem::path fixture("tests/fixtures/issue-13-zh.txt");
+    const auto imported = ImportPracticeFile(fixture, PracticeLanguage::Chinese);
+    assert(imported.status == PracticeImportStatus::Loaded);
+    assert(imported.text == U"你好，\n小猫。");
+    assert(ReadPracticeText(fixture / "missing.txt", text) == TextLoadResult::ReadFailed);
+
+    std::u32string draft = U"A\nB";
+    CustomSentenceProvider custom(PracticeLanguage::English, draft);
+    const auto* prompt = custom.NextSentence();
+    assert(custom.NextSentence() == nullptr);
+    draft.assign(2048, U'x');
+    FixedSentenceProvider replay({prompt});
+    assert(replay.NextSentence()->text == U"A\nB");
+
+    TypingSession session{std::u32string(prompt->text)};
+    assert(session.Submit(U'\n') == InputResult::Ignored);
+    assert(session.Submit(U'X') == InputResult::Incorrect);
+    session.Backspace();
+    assert(session.Submit(U'A') == InputResult::Correct);
+    assert(session.Submit(U'\n') == InputResult::Correct);
+    assert(session.Submit(U'x') == InputResult::Incorrect && session.Complete());
+    assert(session.Attempts() == 4 && session.Correct() == 2);
+    assert(session.Errors().size() == 2);
+    session.Reset();
+    assert(!session.Started() && session.Next() == 0 && session.Sentence() == U"A\nB");
+}
