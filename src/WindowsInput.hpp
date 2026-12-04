@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 class WindowsInput {
 public:
     explicit WindowsInput(void* window);
@@ -9,7 +11,9 @@ public:
 
     void EnterChinese();
     void LeaveChinese();
-    bool BlocksCommands() const { return composing_ || imeActivity_; }
+    static bool CapsLockOn();
+    bool BlocksCommands() const { return composing_ || !observedPinyin_.empty() || imeActivity_; }
+    const std::string& Pinyin() const { return pinyin_.empty() ? observedPinyin_ : pinyin_; }
     int KeyPresses() const { return keyPresses_; }
     void EndFrame() { imeActivity_ = false; keyPresses_ = 0; }
     void PlaceCandidates(int x, int top, int bottom);
@@ -17,12 +21,18 @@ public:
 
 private:
     void CancelComposition();
+    void ReadComposition();
+    void ObservePinyinKey(unsigned int key);
+    void ClearPinyin();
 
     void* window_;
     void* previousLayout_ = nullptr;
     void* chineseLayout_ = nullptr;
     bool composing_ = false;
     bool imeActivity_ = false;
+    bool chinesePractice_ = false;
+    std::string pinyin_;
+    std::string observedPinyin_;
     int keyPresses_ = 0;
     int candidateX_ = 0;
     int candidateTop_ = 0;

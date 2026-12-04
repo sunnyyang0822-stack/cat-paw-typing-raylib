@@ -1,9 +1,12 @@
-#include "ClackCompanion.hpp"
-
 #define WIN32_LEAN_AND_MEAN
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "ClackCompanion.hpp"
+
 #include <windows.h>
 #include <dwmapi.h>
 #include <uiautomationclient.h>
@@ -18,6 +21,7 @@
 #include <memory>
 #include <regex>
 #include <string_view>
+#include <vector>
 
 namespace {
 namespace fs = std::filesystem;
@@ -279,14 +283,36 @@ void ClackCompanion::Start() {
     const fs::path folder = build / L"clack-clack" / L"original";
     const fs::path exe = folder / L"clack-clack.exe";
 
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESHOWWINDOW;
-    startup.wShowWindow = SW_SHOWNOACTIVATE;
+    std::unique_ptr<void, decltype(&CloseHandle)> job(CreateJobObjectW(nullptr, nullptr), CloseHandle);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+        return;
+    }
+
+    // Assign the job at creation, before Clack-Clack can launch its WebView2 processes.
+    SIZE_T bytes = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+    if (!bytes) return;
+    std::vector<BYTE> storage(bytes);
+    const auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+    if (!InitializeProcThreadAttributeList(attributes, 1, 0, &bytes)) return;
+
+    HANDLE jobHandle = job.get();
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.StartupInfo.dwFlags = STARTF_USESHOWWINDOW;
+    startup.StartupInfo.wShowWindow = SW_SHOWNOACTIVATE;
+    startup.lpAttributeList = attributes;
     PROCESS_INFORMATION info{};
-    if (CreateProcessW(exe.c_str(), nullptr, nullptr, nullptr, FALSE, 0,
-                       nullptr, folder.c_str(), &startup, &info)) {
+    const bool started = UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                                                  &jobHandle, sizeof(jobHandle), nullptr, nullptr) &&
+                         CreateProcessW(exe.c_str(), nullptr, nullptr, nullptr, FALSE, EXTENDED_STARTUPINFO_PRESENT,
+                                        nullptr, folder.c_str(), &startup.StartupInfo, &info);
+    DeleteProcThreadAttributeList(attributes);
+    if (started) {
         CloseHandle(info.hThread);
+        job_ = job.release();
         process_ = info.hProcess;
     }
 }
@@ -304,20 +330,23 @@ void ClackCompanion::Stop() {
         DwmUnregisterThumbnail(thumbnail_);
         thumbnail_ = nullptr;
     }
-    if (!process_) {
-        return;
-    }
-    if (window_) {
+    if (process_ && window_) {
         const auto pet = static_cast<HWND>(window_);
-        SetWindowPos(pet, nullptr, originalX_, originalY_, 0, 0,
-                     SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
-        PostMessageW(pet, WM_CLOSE, 0, 0);
+        DWORD owner = 0;
+        GetWindowThreadProcessId(pet, &owner);
+        if (owner && owner == GetProcessId(process_)) {
+            ShowWindowAsync(pet, SW_HIDE);
+            if (PostMessageW(pet, WM_CLOSE, 0, 0)) WaitForSingleObject(process_, 450);
+        }
     }
-    if (WaitForSingleObject(process_, 450) == WAIT_TIMEOUT) {
-        TerminateProcess(process_, 0);
+    if (job_) {
+        CloseHandle(job_);
+        job_ = nullptr;
+    }
+    if (process_) {
         WaitForSingleObject(process_, 1000);
+        CloseHandle(process_);
     }
-    CloseHandle(process_);
     window_ = nullptr;
     process_ = nullptr;
 }
@@ -386,7 +415,7 @@ bool ClackCompanion::Starting() const {
     return process_ && !thumbnail_ && WaitForSingleObject(process_, 0) == WAIT_TIMEOUT;
 }
 
-void ClackCompanion::Update(void* gameWindow, int previewTop, int previewHeight) {
+void ClackCompanion::Update(void* gameWindow, int previewTop, int previewHeight, bool showPreview) {
     const auto game = static_cast<HWND>(gameWindow);
     if (!game || !process_) {
         return;
@@ -410,8 +439,7 @@ void ClackCompanion::Update(void* gameWindow, int previewTop, int previewHeight)
     if (!thumbnail_) {
         PetSearch search{GetProcessId(process_)};
         EnumWindows(FindPetWindow, reinterpret_cast<LPARAM>(&search));
-        RECT initial{};
-        if (!search.window || !GetWindowRect(search.window, &initial)) {
+        if (!search.window) {
             return;
         }
         HTHUMBNAIL thumbnail = nullptr;
@@ -420,14 +448,24 @@ void ClackCompanion::Update(void* gameWindow, int previewTop, int previewHeight)
         }
         window_ = search.window;
         thumbnail_ = thumbnail;
-        originalX_ = initial.left;
-        originalY_ = initial.top;
+        thumbnailRects_ = {};
+        thumbnailVisible_ = false;
         if (GetForegroundWindow() == search.window) {
             SetForegroundWindow(game);
         }
     }
 
     const auto pet = static_cast<HWND>(window_);
+    if (!showPreview || IsIconic(game)) {
+        // A minimized window can report a zero-sized client area.
+        if (IsWindowVisible(pet)) ShowWindowAsync(pet, SW_HIDE);
+        if (thumbnailVisible_) {
+            DWM_THUMBNAIL_PROPERTIES hidden{};
+            hidden.dwFlags = DWM_TNP_VISIBLE;
+            if (SUCCEEDED(DwmUpdateThumbnailProperties(thumbnail_, &hidden))) thumbnailVisible_ = false;
+        }
+        return;
+    }
     RECT client{};
     POINT gameOrigin{};
     SIZE sourceSize{};
@@ -439,45 +477,55 @@ void ClackCompanion::Update(void* gameWindow, int previewTop, int previewHeight)
 
     DWM_THUMBNAIL_PROPERTIES properties{};
     properties.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE;
-    properties.fVisible = !IsIconic(game);
-    // Include the whole canvas width for both cats during the original handover.
-    constexpr int kPetCenterPercent = 42;
-    properties.rcSource = {0, sourceSize.cy * 42 / 100,
-                           sourceSize.cx, sourceSize.cy * 85 / 100};
-    const auto cropWidth = properties.rcSource.right - properties.rcSource.left;
-    const auto cropHeight = properties.rcSource.bottom - properties.rcSource.top;
-    if (cropWidth <= 0 || cropHeight <= 0 || previewHeight <= 0) {
+    properties.fVisible = TRUE;
+    if (client.right <= 0 || previewHeight <= 0) {
         return;
     }
-    constexpr int kPreviewHeightPercent = 80;
-    const int sizeAdjustedHeight = MulDiv(previewHeight, kPreviewHeightPercent, 100);
-    const int height = std::min(sizeAdjustedHeight, MulDiv(client.right, cropHeight, cropWidth));
-    const int width = MulDiv(height, cropWidth, cropHeight);
+
+    // Measure the artwork at the source window's DPI so its scale does not depend
+    // on the size of the surrounding transparent canvas.
+    constexpr int kArtworkHeightDip = 206;
+    using GetWindowDpi = UINT (WINAPI*)(HWND);
+    static const auto getWindowDpi = reinterpret_cast<GetWindowDpi>(reinterpret_cast<void*>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow")));
+    const int dpi = getWindowDpi ? getWindowDpi(pet) : 96;
+    const int artworkHeight = MulDiv(kArtworkHeightDip, dpi > 0 ? dpi : 96, 96);
+    const int previewArtworkHeight = std::max(1, MulDiv(previewHeight, 74, 100));
+    const int sourceX = MulDiv(sourceSize.cx, 42, 100);
+    const int sourceY = MulDiv(sourceSize.cy, 635, 1000);
     const int center = client.right / 2;
-    const int left = center - MulDiv(width, kPetCenterPercent, 100);
-    const int top = previewTop + (previewHeight - height) / 2;
-    properties.rcDestination = {left, top, left + width, top + height};
-    if (!properties.fVisible) {
-        if (IsWindowVisible(pet)) {
-            ShowWindow(pet, SW_HIDE);
+    const int middle = previewTop + previewHeight / 2;
+    const int halfWidth = MulDiv(center, artworkHeight, previewArtworkHeight);
+    properties.rcSource = {std::max(0, sourceX - halfWidth), std::max(0, sourceY - artworkHeight / 2),
+                           std::min(static_cast<int>(sourceSize.cx), sourceX + halfWidth),
+                           std::min(static_cast<int>(sourceSize.cy), sourceY + artworkHeight / 2)};
+    const auto toPreview = [&](int pixels) { return MulDiv(pixels, previewArtworkHeight, artworkHeight); };
+    properties.rcDestination = {center + toPreview(properties.rcSource.left - sourceX),
+                                middle + toPreview(properties.rcSource.top - sourceY),
+                                center + toPreview(properties.rcSource.right - sourceX),
+                                middle + toPreview(properties.rcSource.bottom - sourceY)};
+    // Map the preview midpoint to the source midpoint in screen coordinates.
+    // Clack-Clack uses the global cursor and remains behind the game window.
+    const int x = gameOrigin.x + center - sourceX;
+    const int y = gameOrigin.y + middle - sourceY;
+    RECT native{};
+    if (!GetWindowRect(pet, &native) || native.left != x || native.top != y ||
+        GetWindow(pet, GW_HWNDPREV) != game || !IsWindowVisible(pet) ||
+        (GetWindowLongPtrW(pet, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
+        if (GetWindowLongPtrW(pet, GWL_EXSTYLE) & WS_EX_TOPMOST) {
+            SetWindowPos(pet, HWND_NOTOPMOST, 0, 0, 0, 0,
+                         SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
         }
-    } else {
-        // Map the preview midpoint to the source midpoint in screen coordinates.
-        // Clack-Clack uses the global cursor and remains behind the game window.
-        const int x = gameOrigin.x + center - MulDiv(sourceSize.cx, kPetCenterPercent, 100);
-        const int y = gameOrigin.y + top + height / 2 -
-                      (properties.rcSource.top + properties.rcSource.bottom) / 2;
-        RECT native{};
-        if (!GetWindowRect(pet, &native) || native.left != x || native.top != y ||
-            GetWindow(pet, GW_HWNDPREV) != game || !IsWindowVisible(pet) ||
-            (GetWindowLongPtrW(pet, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
-            if (GetWindowLongPtrW(pet, GWL_EXSTYLE) & WS_EX_TOPMOST) {
-                SetWindowPos(pet, HWND_NOTOPMOST, 0, 0, 0, 0,
-                             SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
-            }
-            SetWindowPos(pet, game, x, y, 0, 0,
-                         SWP_NOACTIVATE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
-        }
+        SetWindowPos(pet, game, x, y, 0, 0,
+                     SWP_NOACTIVATE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
     }
-    DwmUpdateThumbnailProperties(thumbnail_, &properties);
+    const std::array<long, 8> rects{properties.rcSource.left, properties.rcSource.top,
+                                   properties.rcSource.right, properties.rcSource.bottom,
+                                   properties.rcDestination.left, properties.rcDestination.top,
+                                   properties.rcDestination.right, properties.rcDestination.bottom};
+    if ((rects != thumbnailRects_ || !thumbnailVisible_) &&
+        SUCCEEDED(DwmUpdateThumbnailProperties(thumbnail_, &properties))) {
+        thumbnailRects_ = rects;
+        thumbnailVisible_ = true;
+    }
 }

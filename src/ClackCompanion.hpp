@@ -25,7 +25,7 @@ public:
     ClackCompanion(const ClackCompanion&) = delete;
     ClackCompanion& operator=(const ClackCompanion&) = delete;
 
-    void Update(void* gameWindow, int previewTop, int previewHeight);
+    void Update(void* gameWindow, int previewTop, int previewHeight, bool showPreview);
     bool Ready() const { return thumbnail_ != nullptr; }
     bool Starting() const;
     int Preference(CatSetting setting) const { return preferences_[static_cast<int>(setting)]; }
@@ -41,9 +41,12 @@ private:
         0, 1, 1, 0, 0, 1, 1, 0
     };
     std::chrono::steady_clock::time_point nextSettingsRead_{};
+    void* job_ = nullptr;
     void* process_ = nullptr;
     void* window_ = nullptr;
     void* thumbnail_ = nullptr;
+    std::array<long, 8> thumbnailRects_{};
+    bool thumbnailVisible_ = false;
     void* settingsWindow_ = nullptr;
     void* settingsHook_ = nullptr;
     CatSetting requestedSetting_ = CatSetting::Breed;
@@ -51,6 +54,4 @@ private:
     SettingChange settingsStatus_ = SettingChange::Idle;
     bool commandSent_ = false;
     std::chrono::steady_clock::time_point settingsDeadline_{};
-    int originalX_ = 0;
-    int originalY_ = 0;
 };

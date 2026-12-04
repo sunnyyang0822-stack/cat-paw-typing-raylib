@@ -1,55 +1,65 @@
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 enum class InputResult { Ignored, Incorrect, Correct };
 
+struct TypingError {
+    char32_t expected;
+    char32_t typed;
+    std::size_t count;
+};
+
 class TypingSession {
 public:
-    explicit TypingSession(std::u32string sentence) : sentence_(std::move(sentence)) {}
+    explicit TypingSession(std::u32string sentence)
+        : sentence_(std::move(sentence)), typed_(sentence_.size(), U'\0') {}
 
     InputResult Submit(char32_t character) {
         if (Complete() || character < U' ' || (character >= 0x7f && character <= 0x9f) ||
             (character >= 0xd800 && character <= 0xdfff) || character > 0x10ffff) {
             return InputResult::Ignored;
         }
-
+        const char32_t expected = sentence_[next_];
         const auto now = Clock::now();
         if (!startedAt_) {
             startedAt_ = now;
         }
         ++attempts_;
-        if (character != sentence_[next_]) {
-            lastCharacter_ = character;
-            incorrect_ = true;
+        const bool matches = character == expected;
+        typed_[next_] = character;
+        if (matches) {
+            ++correct_;
+        } else {
+            ++errors_[{expected, character}];
         }
-        if (incorrect_) {
-            return InputResult::Incorrect;
-        }
-        lastCharacter_ = character;
         ++next_;
         if (Complete()) {
             finishedAt_ = now;
         }
-        return InputResult::Correct;
+        return matches ? InputResult::Correct : InputResult::Incorrect;
     }
 
     void Backspace() {
-        if (incorrect_) {
-            lastCharacter_ = '\0';
-            incorrect_ = false;
+        if (!Complete() && next_ > 0) {
+            typed_[--next_] = U'\0';
         }
     }
 
     void Reset() {
         next_ = 0;
         attempts_ = 0;
-        lastCharacter_ = '\0';
-        incorrect_ = false;
+        correct_ = 0;
+        std::fill(typed_.begin(), typed_.end(), U'\0');
+        errors_.clear();
         startedAt_.reset();
         finishedAt_.reset();
     }
@@ -57,13 +67,34 @@ public:
     const std::u32string& Sentence() const { return sentence_; }
     std::size_t Next() const { return next_; }
     std::size_t Attempts() const { return attempts_; }
-    char32_t LastCharacter() const { return lastCharacter_; }
-    bool Incorrect() const { return incorrect_; }
+    std::size_t Correct() const { return correct_; }
+    char32_t LastCharacter() const { return next_ > 0 ? typed_[next_ - 1] : U'\0'; }
+    bool Incorrect() const { return next_ > 0 && IncorrectAt(next_ - 1); }
+    bool IncorrectAt(std::size_t index) const { return index < next_ && typed_[index] != sentence_[index]; }
     bool Started() const { return startedAt_.has_value(); }
     bool Complete() const { return next_ == sentence_.size(); }
 
+    std::vector<TypingError> Errors() const {
+        std::vector<TypingError> records;
+        records.reserve(errors_.size());
+        for (const auto& [characters, count] : errors_) {
+            records.push_back({characters.first, characters.second, count});
+        }
+        return records;
+    }
+
+    std::vector<TypingError> MostCommonErrors(std::size_t limit) const {
+        auto ranked = Errors();
+        std::sort(ranked.begin(), ranked.end(), [](const TypingError& a, const TypingError& b) {
+            if (a.count != b.count) return a.count > b.count;
+            return std::tie(a.expected, a.typed) < std::tie(b.expected, b.typed);
+        });
+        ranked.resize(std::min(limit, ranked.size()));
+        return ranked;
+    }
+
     double Accuracy() const {
-        return attempts_ == 0 ? 0.0 : 100.0 * next_ / attempts_;
+        return attempts_ == 0 ? 0.0 : 100.0 * correct_ / attempts_;
     }
 
     double ElapsedSeconds() const {
@@ -78,10 +109,11 @@ private:
     using Clock = std::chrono::steady_clock;
 
     std::u32string sentence_;
+    std::vector<char32_t> typed_;
     std::size_t next_ = 0;
     std::size_t attempts_ = 0;
-    char32_t lastCharacter_ = U'\0';
-    bool incorrect_ = false;
+    std::size_t correct_ = 0;
+    std::map<std::pair<char32_t, char32_t>, std::size_t> errors_;
     std::optional<Clock::time_point> startedAt_;
     std::optional<Clock::time_point> finishedAt_;
 };

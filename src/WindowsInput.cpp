@@ -1,7 +1,9 @@
 #include "WindowsInput.hpp"
 
 #define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #include <commctrl.h>
 #include <imm.h>
@@ -40,7 +42,13 @@ WindowsInput::~WindowsInput() {
     RemoveWindowSubclass(static_cast<HWND>(window_), InputWindowProc, kInputSubclass);
 }
 
+bool WindowsInput::CapsLockOn() {
+    return (GetKeyState(VK_CAPITAL) & 1) != 0;
+}
+
 void WindowsInput::EnterChinese() {
+    chinesePractice_ = true;
+    ClearPinyin();
     // A shared layout also applies to other apps. Leave that choice to Windows.
     if (!UsesWindowInputLayout() || GetForegroundWindow() != window_) {
         return;
@@ -66,6 +74,7 @@ void WindowsInput::EnterChinese() {
 
 void WindowsInput::LeaveChinese() {
     CancelComposition();
+    chinesePractice_ = false;
     if (previousLayout_ && UsesWindowInputLayout() && GetForegroundWindow() == window_ &&
         GetKeyboardLayout(0) == chineseLayout_) {
         ActivateKeyboardLayout(static_cast<HKL>(previousLayout_), 0);
@@ -75,14 +84,58 @@ void WindowsInput::LeaveChinese() {
 }
 
 void WindowsInput::CancelComposition() {
-    if (composing_) {
+    if (composing_ || !observedPinyin_.empty()) {
         const auto window = static_cast<HWND>(window_);
         if (const HIMC context = ImmGetContext(window)) {
             ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
             ImmReleaseContext(window, context);
         }
     }
+    ClearPinyin();
+}
+
+void WindowsInput::ClearPinyin() {
     composing_ = false;
+    pinyin_.clear();
+    observedPinyin_.clear();
+}
+
+void WindowsInput::ObservePinyinKey(unsigned int key) {
+    if (key >= 'A' && key <= 'Z') {
+        if (observedPinyin_.size() < 128) observedPinyin_.push_back(static_cast<char>(key - 'A' + 'a'));
+    } else if (key == VK_BACK && !observedPinyin_.empty()) {
+        observedPinyin_.pop_back();
+    } else if (key == VK_ESCAPE) {
+        ClearPinyin();
+    }
+}
+
+void WindowsInput::ReadComposition() {
+    const auto window = static_cast<HWND>(window_);
+    const HIMC context = ImmGetContext(window);
+    if (!context) return;
+    // Prefer the reading string when an IME displays converted characters in its composition.
+    for (const DWORD index : {GCS_COMPREADSTR, GCS_COMPSTR}) {
+        const LONG bytes = ImmGetCompositionStringW(context, index, nullptr, 0);
+        if (bytes <= 0) continue;
+        std::wstring reading(bytes / sizeof(wchar_t), L'\0');
+        if (ImmGetCompositionStringW(context, index, reading.data(), bytes) != bytes) continue;
+        std::string letters;
+        bool valid = true;
+        for (const wchar_t ch : reading) {
+            if (ch >= L'a' && ch <= L'z') letters.push_back(static_cast<char>(ch));
+            else if (ch >= L'A' && ch <= L'Z') letters.push_back(static_cast<char>(ch - L'A' + 'a'));
+            else if (ch == L'ü' || ch == L'Ü') letters.push_back('v');
+            else if (ch != L' ' && ch != L'\'' && ch != L'’') { valid = false; break; }
+        }
+        if (valid && !letters.empty()) {
+            pinyin_ = std::move(letters);
+            ImmReleaseContext(window, context);
+            return;
+        }
+    }
+    pinyin_.clear();
+    ImmReleaseContext(window, context);
 }
 
 void WindowsInput::PlaceCandidates(int x, int top, int bottom) {
@@ -95,8 +148,20 @@ void WindowsInput::ObserveMessage(unsigned int message, unsigned long long param
     if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && !(flags & (1ULL << 30))) {
         ++keyPresses_;
     }
+    if (chinesePractice_ && message == WM_KEYDOWN) {
+        if (parameter == VK_PROCESSKEY) {
+            // Some IMEs keep the reading private (both IMM strings are empty).
+            // Follow the scan code only for keys Windows passes to the IME.
+            const auto scan = static_cast<UINT>((flags >> 16) & 0xff);
+            ObservePinyinKey(MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX));
+        } else if (!observedPinyin_.empty() && parameter == VK_ESCAPE) {
+            imeActivity_ = true;
+            ClearPinyin();
+        }
+    }
     if (message == WM_IME_STARTCOMPOSITION) {
         composing_ = true;
+        pinyin_.clear();
         // Keep Windows' own candidate list next to the current character.
         const auto window = static_cast<HWND>(window_);
         if (const HIMC context = ImmGetContext(window)) {
@@ -112,13 +177,18 @@ void WindowsInput::ObserveMessage(unsigned int message, unsigned long long param
             ImmReleaseContext(window, context);
         }
     }
+    if (message == WM_IME_COMPOSITION && (flags & (GCS_COMPSTR | GCS_COMPREADSTR))) {
+        composing_ = true;
+        ReadComposition();
+    }
     if (message == WM_IME_STARTCOMPOSITION || message == WM_IME_COMPOSITION ||
         message == WM_IME_ENDCOMPOSITION || message == WM_IME_CHAR ||
+        (message == WM_IME_NOTIFY && (parameter == IMN_OPENCANDIDATE || parameter == IMN_CHANGECANDIDATE)) ||
         (message == WM_KEYDOWN && parameter == VK_PROCESSKEY)) {
         imeActivity_ = true;
     }
     if (message == WM_IME_ENDCOMPOSITION || message == WM_KILLFOCUS ||
         message == WM_INPUTLANGCHANGE) {
-        composing_ = false;
+        ClearPinyin();
     }
 }
