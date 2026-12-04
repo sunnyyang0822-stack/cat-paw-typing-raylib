@@ -42,6 +42,7 @@ constexpr const char* kEntries[]{u8"中文打字练习", u8"英文打字练习",
 constexpr const char* kCats[]{u8"黑猫", u8"暹罗猫", u8"橘白虎斑「黄粽子」"};
 constexpr Rectangle kHomeButton{243, 12, 160, 34};
 enum class SettingsTab { Appearance, Input, Sound };
+enum class MineTab { Queue, Rhythm };
 
 constexpr Color kInk{31, 40, 30, 255};
 constexpr Color kGreen{34, 83, 65, 255};
@@ -250,7 +251,9 @@ std::vector<int> InterfaceCharacters() {
         U"新手入门段落练习返回模式页第句累计有效输入选词请在候选中退格修正"
         U"拼音推荐查看全部错题常见错误上一页下一页完整错题明细继续更正大小写当前开关住"
         U"复习队列记录读取失败保存失败尚无优先级连续开始复习返回我的"
-        U"完成有错题的练习后会在这里看到记录同语言短句暂无匹配";
+        U"完成有错题的练习后会在这里看到记录同语言短句暂无匹配"
+        U"节奏暂无练习历史完成一轮练习后即可查看上一轮下一轮共第"
+        U"每秒正确提交字符数练习时间秒前一段后一段·";
     const auto addCharacters = [&](std::u32string_view text) {
         for (const char32_t character : text) {
             const int codepoint = static_cast<int>(character);
@@ -303,6 +306,7 @@ void DrawCharacter(const Font& font, char32_t character, Rectangle cell, int fon
     DrawLabel(font, glyph, x, y, fontSize, color);
 }
 
+constexpr Rectangle kMineTabs[]{{176, 70, 132, 36}, {320, 70, 132, 36}};
 constexpr std::size_t kQueuePageSize = 7;
 constexpr Rectangle kQueueLanguages[]{{76, 170, 104, 34}, {191, 170, 104, 34}};
 constexpr Rectangle kQueueStart{805, 166, 233, 42};
@@ -325,18 +329,9 @@ MistakeSentenceProvider QueuePractice(PracticeLanguage language, const std::vect
 
 void DrawQueue(const Font& font, const PracticeProfile& profile, PracticeLanguage language,
                const std::vector<ReviewEntry>& queue, std::size_t page, bool canReview, Vector2 mouse) {
-    DrawCard(123, 578);
-    DrawLabel(font, u8"我的", 46, 72, 31, kGreen);
-    DrawLabel(font, u8"复习队列", 76, 137, 25, kInk);
     DrawButton(font, kQueueLanguages[0], u8"中文", mouse, language == PracticeLanguage::Chinese);
     DrawButton(font, kQueueLanguages[1], u8"英文", mouse, language == PracticeLanguage::English);
     DrawButton(font, kQueueStart, u8"开始复习", mouse, false, canReview);
-    if (profile.ReadFailed()) {
-        DrawLabel(font, u8"复习记录读取失败", 76, 246, 24, kError);
-    }
-    if (profile.SaveFailed()) {
-        DrawLabel(font, u8"复习记录保存失败", 76, 643, 21, kError);
-    }
     if (queue.empty()) {
         if (!profile.ReadFailed()) {
             DrawLabel(font, u8"尚无复习记录", 76, 246, 24, kMuted);
@@ -371,6 +366,96 @@ void DrawQueue(const Font& font, const PracticeProfile& profile, PracticeLanguag
         DrawButton(font, kQueuePrev, u8"上一页", mouse, false, page > 0);
         DrawLabel(font, TextFormat("%zu / %zu", page + 1, pages), 855, 647, 20, kMuted);
         DrawButton(font, kQueueNext, u8"下一页", mouse, false, page + 1 < pages);
+    }
+}
+
+constexpr Rectangle kOlderRound{828, 146, 97, 34};
+constexpr Rectangle kNewerRound{941, 146, 97, 34};
+constexpr Rectangle kEarlierBuckets{745, 642, 97, 34};
+constexpr Rectangle kLaterBuckets{941, 642, 97, 34};
+constexpr std::uint64_t kChartPageSize = 24;
+
+std::uint64_t LastRhythmBucket(const PracticeRoundSummary& round) {
+    return round.durationMilliseconds / kRhythmBucketMilliseconds;
+}
+
+void DrawRhythmChart(const Font& font, const PracticeRoundSummary& round, std::uint64_t page) {
+    constexpr Rectangle chart{147, 272, 866, 298};
+    const auto first = page * kChartPageSize;
+    const auto bucketCount = LastRhythmBucket(round) + 1;
+    const auto visible = std::min(kChartPageSize, bucketCount - first);
+    const float width = chart.width / static_cast<float>(visible);
+    float peak = 1;
+    for (const auto& [bucket, count] : round.correctByBucket) {
+        peak = std::max(peak, static_cast<float>(count));
+    }
+    const float step = std::ceil(peak / 4);
+    const int ticks = static_cast<int>(std::ceil(peak / step));
+    const float scale = chart.height / (ticks * step);
+
+    DrawLabel(font, u8"每秒正确提交字符数", 76, 232, 21, kMuted);
+    const float bottom = chart.y + chart.height;
+    for (int tick = 0; tick <= ticks; ++tick) {
+        const float value = tick * step;
+        const float y = bottom - value * scale;
+        DrawLine(chart.x, y, chart.x + chart.width, y, tick == 0 ? kMuted : kLightGreen);
+        const char* label = TextFormat("%.0f", static_cast<double>(value));
+        DrawLabel(font, label, chart.x - 12 - LabelWidth(font, label, 18), y - 9, 18, kMuted);
+    }
+    DrawLine(chart.x, chart.y, chart.x, bottom, kMuted);
+
+    const float barWidth = std::min(78.0f, width * 0.72f);
+    auto bar = round.correctByBucket.lower_bound(first);
+    for (; bar != round.correctByBucket.end() && bar->first < first + visible; ++bar) {
+        const float center = chart.x + (bar->first - first + 0.5f) * width;
+        const float height = scale * bar->second;
+        const float y = bottom - height;
+        DrawRectangleRec({center - barWidth / 2, y, barWidth, height}, kGreen);
+        if (visible <= 8) {
+            const char* label = TextFormat("%zu", bar->second);
+            DrawLabel(font, label, center - LabelWidth(font, label, 18) / 2, y - 21, 18, kGreen);
+        }
+    }
+
+    const std::uint64_t stride = visible <= 8 ? 1 : 4;
+    for (std::uint64_t index = 0; index <= visible; ++index) {
+        if (index != visible && index % stride) continue;
+        if (index + stride > visible && index != visible && index != 0) continue;
+        const float x = chart.x + index * width;
+        DrawLine(x, bottom, x, bottom + 6, kMuted);
+        const char* label = TextFormat("%llu", static_cast<unsigned long long>(first + index));
+        DrawLabel(font, label, x - LabelWidth(font, label, 18) / 2, bottom + 11, 18, kMuted);
+    }
+    DrawCentered(font, u8"练习时间 (秒)", 608, 21, kMuted);
+}
+
+void DrawRhythm(const Font& font, const PracticeProfile& profile, std::size_t back,
+                std::uint64_t page, Vector2 mouse) {
+    const auto& history = profile.History();
+    if (history.empty()) {
+        if (!profile.ReadFailed()) {
+            DrawLabel(font, u8"暂无练习历史", 76, 246, 24, kMuted);
+            DrawLabel(font, u8"完成一轮练习后即可查看练习节奏。", 76, 283, 20, kMuted);
+        }
+        return;
+    }
+    const std::size_t index = history.size() - 1 - back;
+    const auto& round = history[index];
+    const char* language = round.language == PracticeLanguage::Chinese ? u8"中文" : u8"英文";
+    const char* modes[]{u8"新手入门", u8"段落练习", u8"易错键复习"};
+    DrawLabel(font, TextFormat(u8"第 %zu 轮 / 共 %zu 轮    %s · %s", index + 1, history.size(),
+                              language, modes[static_cast<int>(round.mode)]), 76, 145, 26, kInk);
+    DrawLabel(font, TextFormat(u8"用时 %.2f s    正确次数 / 有效输入  %zu / %zu",
+                              round.durationMilliseconds / 1000.0, round.correct, round.attempts), 76, 187, 21, kMuted);
+    DrawButton(font, kOlderRound, u8"上一轮", mouse, false, index > 0);
+    DrawButton(font, kNewerRound, u8"下一轮", mouse, false, back > 0);
+    DrawRhythmChart(font, round, page);
+    const auto lastPage = LastRhythmBucket(round) / kChartPageSize;
+    if (lastPage > 0) {
+        DrawButton(font, kEarlierBuckets, u8"前一段", mouse, false, page > 0);
+        DrawButton(font, kLaterBuckets, u8"后一段", mouse, false, page < lastPage);
+        DrawLabel(font, TextFormat("%llu / %llu", static_cast<unsigned long long>(page + 1),
+                                  static_cast<unsigned long long>(lastPage + 1)), 854, 650, 19, kMuted);
     }
 }
 
@@ -885,6 +970,9 @@ int main(int argc, char* argv[]) {
         PracticeAudio audio;
         PracticeProfile profile;
         Page page = Page::Home;
+        MineTab mineTab = MineTab::Queue;
+        std::size_t historyBack = 0;
+        std::uint64_t chartPage = 0;
         PracticeLanguage queueLanguage = PracticeLanguage::Chinese;
         std::size_t queuePage = 0;
         bool returnToMine = false;
@@ -921,10 +1009,12 @@ int main(int argc, char* argv[]) {
             if (session && canUseCommands && (IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE))) {
                 session->Backspace();
             }
+            // The characters from one input poll share a timestamp, including a Chinese IME commit.
+            const auto submittedAt = TypingSession::Clock::now();
             for (int character = GetCharPressed(); character != 0; character = GetCharPressed()) {
                 if (session && IsPracticeCharacter(page, character)) {
                     receivedCharacter = true;
-                    session->Submit(character);
+                    session->Submit(character, submittedAt);
                 }
             }
             // Record the transition before handling navigation. Reports only read the completed round.
@@ -932,7 +1022,9 @@ int main(int argc, char* argv[]) {
                 resultErrors = session->MostCommonErrors(std::numeric_limits<std::size_t>::max());
                 const auto completedLanguage = round.items.front()->language;
                 mistakePractice.emplace(completedLanguage, session->Errors());
-                profile.RecordCompletion(completedLanguage, *session, round.queueReview);
+                profile.RecordCompletion(completedLanguage, round.mode, *session, round.queueReview);
+                historyBack = 0;
+                chartPage = 0;
             }
             if (wasComplete && canUseCommands) {
                 if (clicked && mistakePractice && mistakePractice->HasSentence() &&
@@ -990,7 +1082,25 @@ int main(int argc, char* argv[]) {
 
             std::vector<ReviewEntry> queue;
             bool canReview = false;
-            if (page == Page::Mine) {
+            if (page == Page::Mine && clicked) {
+                if (CheckCollisionPointRec(mouse, kMineTabs[0])) mineTab = MineTab::Queue;
+                if (CheckCollisionPointRec(mouse, kMineTabs[1])) mineTab = MineTab::Rhythm;
+            }
+            if (page == Page::Mine && mineTab == MineTab::Rhythm && clicked && !profile.History().empty()) {
+                const auto& history = profile.History();
+                if (historyBack + 1 < history.size() && CheckCollisionPointRec(mouse, kOlderRound)) {
+                    ++historyBack;
+                    chartPage = 0;
+                }
+                if (historyBack > 0 && CheckCollisionPointRec(mouse, kNewerRound)) {
+                    --historyBack;
+                    chartPage = 0;
+                }
+                const auto lastPage = LastRhythmBucket(history[history.size() - 1 - historyBack]) / kChartPageSize;
+                if (chartPage > 0 && CheckCollisionPointRec(mouse, kEarlierBuckets)) --chartPage;
+                if (chartPage < lastPage && CheckCollisionPointRec(mouse, kLaterBuckets)) ++chartPage;
+            }
+            if (page == Page::Mine && mineTab == MineTab::Queue) {
                 if (clicked) {
                     for (int index = 0; index < 2; ++index) {
                         if (!CheckCollisionPointRec(mouse, kQueueLanguages[index])) continue;
@@ -1095,7 +1205,21 @@ int main(int argc, char* argv[]) {
             }
             if (!session) {
                 if (page == Page::Mine) {
-                    DrawQueue(font, profile, queueLanguage, queue, queuePage, canReview, mouse);
+                    DrawLabel(font, u8"我的", 46, 72, 31, kGreen);
+                    DrawButton(font, kMineTabs[0], u8"复习队列", mouse, mineTab == MineTab::Queue);
+                    DrawButton(font, kMineTabs[1], u8"练习节奏", mouse, mineTab == MineTab::Rhythm);
+                    DrawCard(123, 578);
+                    if (mineTab == MineTab::Queue) {
+                        DrawQueue(font, profile, queueLanguage, queue, queuePage, canReview, mouse);
+                    } else {
+                        DrawRhythm(font, profile, historyBack, chartPage, mouse);
+                    }
+                    if (profile.ReadFailed()) {
+                        DrawLabel(font, u8"练习记录读取失败", 76, 247, 24, kError);
+                    }
+                    if (profile.SaveFailed()) {
+                        DrawLabel(font, u8"练习记录保存失败", 76, 649, 21, kError);
+                    }
                 } else if (languagePage) {
                     DrawCentered(font, kEntries[language == PracticeLanguage::Chinese ? 0 : 1], 447, 31, kInk);
                     DrawButton(font, ModeButton(0), u8"新手入门", mouse);
@@ -1108,7 +1232,7 @@ int main(int argc, char* argv[]) {
                             fullReport, reportPage);
                 if (!paragraph) DrawKeyboardGuide(font, kResultsKeyboardTop);
                 if (profile.SaveFailed()) {
-                    DrawLabel(font, u8"复习记录保存失败", 76, 718, 21, kError);
+                    DrawLabel(font, u8"练习记录保存失败", 76, 718, 21, kError);
                 }
             } else if (paragraph) {
                 DrawParagraph(font, *session, round);

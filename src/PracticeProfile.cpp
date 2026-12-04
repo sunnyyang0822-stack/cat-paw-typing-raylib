@@ -44,18 +44,47 @@ bool ValidCharacter(unsigned int value) {
     return value >= 0x20 && value <= 0x10ffff &&
            !(value >= 0x7f && value <= 0x9f) && !(value >= 0xd800 && value <= 0xdfff);
 }
+template<class Integer>
+bool ReadUnsigned(std::istringstream& row, Integer& value) {
+    const int next = (row >> std::ws).peek();
+    return next >= '0' && next <= '9' && static_cast<bool>(row >> value);
+}
+
+bool ReadRound(std::istringstream& row, PracticeRoundSummary& round) {
+    unsigned int language = 0, mode = 0;
+    if (!ReadUnsigned(row, language) || language > static_cast<unsigned int>(PracticeLanguage::English) ||
+        !ReadUnsigned(row, mode) || mode > static_cast<unsigned int>(RoundMode::Mistakes) ||
+        !ReadUnsigned(row, round.durationMilliseconds) || !ReadUnsigned(row, round.attempts) ||
+        !ReadUnsigned(row, round.correct) || round.attempts == 0 || round.correct > round.attempts) {
+        return false;
+    }
+    round.language = static_cast<PracticeLanguage>(language);
+    round.mode = static_cast<RoundMode>(mode);
+    const auto lastBucket = round.durationMilliseconds / kRhythmBucketMilliseconds;
+    auto remaining = round.correct;
+    while (!(row >> std::ws).eof()) {
+        std::uint64_t index = 0;
+        std::size_t count = 0;
+        if (!ReadUnsigned(row, index) || index > lastBucket || !ReadUnsigned(row, count) ||
+            count == 0 || count > remaining || !round.correctByBucket.emplace(index, count).second) {
+            return false;
+        }
+        remaining -= count;
+    }
+    return remaining == 0;
+}
 }  // namespace
 
 PracticeProfile::PracticeProfile() {
     if (const auto* local = _wgetenv(L"LOCALAPPDATA"); local && *local) {
         path_ = std::filesystem::path(local) / L"CatPawTyping" / L"practice-profile.txt";
     }
-    readFailed_ = !Read(queue_);
+    readFailed_ = !Read(data_);
 }
 
 std::vector<ReviewEntry> PracticeProfile::QueueFor(PracticeLanguage language) const {
     std::vector<ReviewEntry> ranked;
-    for (const auto& [key, entry] : queue_) {
+    for (const auto& [key, entry] : data_.queue) {
         if (key.first == language) ranked.push_back(entry);
     }
     std::sort(ranked.begin(), ranked.end(), [](const ReviewEntry& a, const ReviewEntry& b) {
@@ -65,7 +94,7 @@ std::vector<ReviewEntry> PracticeProfile::QueueFor(PracticeLanguage language) co
     return ranked;
 }
 
-bool PracticeProfile::Read(ReviewQueue& queue) const {
+bool PracticeProfile::Read(Data& data) const {
     if (path_.empty()) return false;
     std::ifstream input(path_);
     if (!input) {
@@ -74,45 +103,61 @@ bool PracticeProfile::Read(ReviewQueue& queue) const {
     }
 
     std::string line;
-    if (!std::getline(input, line) || line != "CATPAW_PROFILE 1") return false;
-    ReviewQueue loaded;
+    if (!std::getline(input, line)) return false;
+    const bool hasHistory = line == "CATPAW_PROFILE 2";
+    if (!hasHistory && line != "CATPAW_PROFILE 1") return false;
+    Data loaded;
     while (std::getline(input, line)) {
         std::istringstream row(line);
         char kind = '\0';
-        int language = -1;
-        unsigned int character = 0;
+        if (!(row >> kind)) return false;
+        if (kind == 'R' && hasHistory) {
+            PracticeRoundSummary round{};
+            if (!ReadRound(row, round)) return false;
+            loaded.history.push_back(std::move(round));
+            continue;
+        }
+        unsigned int language = 0, character = 0;
         std::size_t priority = 0;
         unsigned int cleanRounds = 0;
-        if (!(row >> kind >> language >> character) || kind != 'Q' ||
-            (language != 0 && language != 1) || !ValidCharacter(character) ||
-            (row >> std::ws).peek() == '-' || !(row >> priority >> cleanRounds) ||
-            priority == 0 || cleanRounds >= kCleanRoundsToReduce || !(row >> std::ws).eof()) {
+        if (kind != 'Q' || !ReadUnsigned(row, language) || language > 1 ||
+            !ReadUnsigned(row, character) || !ValidCharacter(character) ||
+            !ReadUnsigned(row, priority) || priority == 0 ||
+            !ReadUnsigned(row, cleanRounds) || cleanRounds >= kCleanRoundsToReduce ||
+            !(row >> std::ws).eof()) {
             return false;
         }
         const auto target = static_cast<char32_t>(character);
         const auto key = std::make_pair(static_cast<PracticeLanguage>(language), target);
-        if (!loaded.emplace(key, ReviewEntry{target, priority, cleanRounds}).second) return false;
+        if (!loaded.queue.emplace(key, ReviewEntry{target, priority, cleanRounds}).second) return false;
     }
     if (input.bad() || !input.eof()) return false;
-    queue = std::move(loaded);
+    data = std::move(loaded);
     return true;
 }
 
-bool PracticeProfile::Save(const ReviewQueue& queue) const {
+bool PracticeProfile::Save(const Data& data) const {
     auto temp = path_;
     temp += L".tmp";
     std::ofstream output(temp, std::ios::trunc);
-    output << "CATPAW_PROFILE 1\n";
-    for (const auto& [key, entry] : queue) {
+    output << "CATPAW_PROFILE 2\n";
+    for (const auto& [key, entry] : data.queue) {
         output << 'Q' << ' ' << static_cast<int>(key.first) << ' '
                << static_cast<unsigned int>(entry.character) << ' '
                << entry.priority << ' ' << entry.cleanRounds << '\n';
+    }
+    for (const auto& round : data.history) {
+        output << 'R' << ' ' << static_cast<int>(round.language) << ' ' << static_cast<int>(round.mode)
+               << ' ' << round.durationMilliseconds << ' ' << round.attempts << ' ' << round.correct;
+        for (const auto& [bucket, count] : round.correctByBucket) output << ' ' << bucket << ' ' << count;
+        output << '\n';
     }
     output.close();
     return output && MoveFileExW(temp.c_str(), path_.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 }
 
-void PracticeProfile::RecordCompletion(PracticeLanguage language, const TypingSession& session, bool queueReview) {
+void PracticeProfile::RecordCompletion(PracticeLanguage language, RoundMode mode,
+                                       const TypingSession& session, bool queueReview) {
     saveFailed_ = true;
     if (path_.empty()) return;
     std::error_code error;
@@ -123,27 +168,27 @@ void PracticeProfile::RecordCompletion(PracticeLanguage language, const TypingSe
     const ProfileLock lock(lockPath);
     if (!lock.Locked()) return;
 
-    ReviewQueue updated;
+    Data updated;
     readFailed_ = !Read(updated);
     if (readFailed_) return;
 
     std::map<char32_t, std::size_t> misses;
     for (const auto& mistake : session.Errors()) misses[mistake.expected] += mistake.count;
     for (const auto& [character, count] : misses) {
-        auto& entry = updated.try_emplace({language, character}, ReviewEntry{character, 0, 0}).first->second;
+        auto& entry = updated.queue.try_emplace({language, character}, ReviewEntry{character, 0, 0}).first->second;
         entry.priority += std::min(count, std::numeric_limits<std::size_t>::max() - entry.priority);
         entry.cleanRounds = 0;
     }
 
     if (queueReview) {
-        for (auto it = updated.begin(); it != updated.end();) {
+        for (auto it = updated.queue.begin(); it != updated.queue.end();) {
             auto& [key, entry] = *it;
             const bool clean = key.first == language && !misses.count(entry.character) &&
                                session.Sentence().find(entry.character) != std::u32string::npos;
             if (clean && ++entry.cleanRounds == kCleanRoundsToReduce) {
                 entry.cleanRounds = 0;
                 if (--entry.priority == 0) {
-                    it = updated.erase(it);
+                    it = updated.queue.erase(it);
                     continue;
                 }
             }
@@ -151,8 +196,10 @@ void PracticeProfile::RecordCompletion(PracticeLanguage language, const TypingSe
         }
     }
 
+    updated.history.push_back({language, mode, session.DurationMilliseconds(), session.Attempts(),
+                               session.Correct(), session.Rhythm()});
     if (Save(updated)) {
-        queue_ = std::move(updated);
+        data_ = std::move(updated);
         saveFailed_ = false;
     }
 }
