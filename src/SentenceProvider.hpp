@@ -85,14 +85,16 @@ inline std::vector<MistakeTarget> TopMistakeTargets(const std::vector<TypingErro
 class MistakeSentenceProvider final : public SentenceProvider {
 public:
     MistakeSentenceProvider(PracticeLanguage language, const std::vector<TypingError>& errors)
-        : hasErrors_(!errors.empty()) {
-        const auto ranked = TopMistakeTargets(errors);
+        : MistakeSentenceProvider(language, TopMistakeTargets(errors)) {}
+
+    MistakeSentenceProvider(PracticeLanguage language, const std::vector<MistakeTarget>& ranked)
+        : hasErrors_(!ranked.empty()) {
         const auto bank = BankFor(language, RoundMode::Mistakes);
         std::array<bool, 3> bestCoverage{};
         for (std::size_t entry = 0; entry < bank.size; ++entry) {
             const auto& candidate = bank.begin[entry];
             std::array<bool, 3> coverage{};
-            for (std::size_t index = 0; index < ranked.size(); ++index) {
+            for (std::size_t index = 0; index < std::min(ranked.size(), coverage.size()); ++index) {
                 coverage[index] = candidate.text.find(ranked[index].character) != std::u32string_view::npos;
             }
             // Compare the first target before the second and third.

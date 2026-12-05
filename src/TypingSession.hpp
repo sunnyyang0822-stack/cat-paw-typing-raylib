@@ -3,12 +3,16 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
+
+inline constexpr std::uint64_t kRhythmBucketMilliseconds = 1000;
+using RhythmBuckets = std::map<std::uint64_t, std::size_t>;
 
 enum class InputResult { Ignored, Incorrect, Correct };
 
@@ -20,10 +24,12 @@ struct TypingError {
 
 class TypingSession {
 public:
+    using Clock = std::chrono::steady_clock;
+
     explicit TypingSession(std::u32string sentence)
         : sentence_(std::move(sentence)), typed_(sentence_.size(), U'\0') {}
 
-    InputResult Submit(char32_t character) {
+    InputResult Submit(char32_t character, Clock::time_point now = Clock::now()) {
         if (Complete()) return InputResult::Ignored;
         const char32_t expected = sentence_[next_];
         if ((character < U' ' && !(character == U'\n' && expected == U'\n')) ||
@@ -31,7 +37,6 @@ public:
             (character >= 0xd800 && character <= 0xdfff) || character > 0x10ffff) {
             return InputResult::Ignored;
         }
-        const auto now = Clock::now();
         if (!startedAt_) {
             startedAt_ = now;
         }
@@ -40,6 +45,7 @@ public:
         typed_[next_] = character;
         if (matches) {
             ++correct_;
+            ++rhythm_[MillisecondsSinceStart(now) / kRhythmBucketMilliseconds];
         } else {
             ++errors_[{expected, character}];
         }
@@ -62,6 +68,7 @@ public:
         correct_ = 0;
         std::fill(typed_.begin(), typed_.end(), U'\0');
         errors_.clear();
+        rhythm_.clear();
         startedAt_.reset();
         finishedAt_.reset();
     }
@@ -73,6 +80,10 @@ public:
     char32_t LastCharacter() const { return next_ > 0 ? typed_[next_ - 1] : U'\0'; }
     bool Incorrect() const { return next_ > 0 && IncorrectAt(next_ - 1); }
     bool IncorrectAt(std::size_t index) const { return index < next_ && typed_[index] != sentence_[index]; }
+    const RhythmBuckets& Rhythm() const { return rhythm_; }
+    std::uint64_t DurationMilliseconds() const {
+        return finishedAt_ ? MillisecondsSinceStart(*finishedAt_) : 0;
+    }
     bool Started() const { return startedAt_.has_value(); }
     bool Complete() const { return next_ == sentence_.size(); }
 
@@ -108,7 +119,9 @@ public:
     }
 
 private:
-    using Clock = std::chrono::steady_clock;
+    std::uint64_t MillisecondsSinceStart(Clock::time_point now) const {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(now - *startedAt_).count();
+    }
 
     std::u32string sentence_;
     std::vector<char32_t> typed_;
@@ -116,6 +129,7 @@ private:
     std::size_t attempts_ = 0;
     std::size_t correct_ = 0;
     std::map<std::pair<char32_t, char32_t>, std::size_t> errors_;
+    RhythmBuckets rhythm_;
     std::optional<Clock::time_point> startedAt_;
     std::optional<Clock::time_point> finishedAt_;
 };
