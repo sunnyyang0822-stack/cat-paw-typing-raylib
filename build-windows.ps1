@@ -99,8 +99,8 @@ try {
         Export-OriginalKeyboardSounds $original
     }
     & $compiler.Source '-std=c++17' '-Wall' '-Wextra' '-Wpedantic' '-O2' '-mwindows' '-static' `
-        "-I$raylib/include" 'src/main.cpp' 'src/ClackCompanion.cpp' 'src/WindowsInput.cpp' 'src/PracticeAudio.cpp' "$raylib/lib/libraylib.a" `
-        '-lopengl32' '-lgdi32' '-lwinmm' '-ldwmapi' '-lcomctl32' '-limm32' '-lole32' '-loleaut32' '-luuid' `
+        "-I$raylib/include" 'src/main.cpp' 'src/ClackCompanion.cpp' 'src/WindowsInput.cpp' 'src/WindowsPracticeImport.cpp' 'src/WindowsPracticeWorker.cpp' 'src/PracticeAudio.cpp' "$raylib/lib/libraylib.a" `
+        '-lopengl32' '-lgdi32' '-lwinmm' '-ldwmapi' '-lcomctl32' '-lcomdlg32' '-limm32' '-lruntimeobject' '-lwindowscodecs' '-lshcore' '-lshlwapi' '-lxmllite' '-lquery' '-lshell32' '-lole32' '-loleaut32' '-luuid' `
         '-o' "$output/CatPawTyping.exe"
     if ($LASTEXITCODE -ne 0) {
         throw "C++ build failed with exit code $LASTEXITCODE."

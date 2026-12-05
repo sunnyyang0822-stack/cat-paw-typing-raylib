@@ -6,6 +6,7 @@
 #endif
 #include <windows.h>
 #include <commctrl.h>
+#include <commdlg.h>
 #include <imm.h>
 
 #include <vector>
@@ -44,6 +45,22 @@ WindowsInput::~WindowsInput() {
 
 bool WindowsInput::CapsLockOn() {
     return (GetKeyState(VK_CAPITAL) & 1) != 0;
+}
+
+PracticeFileSelection WindowsInput::SelectPracticeFile() const {
+    std::wstring path(32768, L'\0');
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = static_cast<HWND>(window_);
+    dialog.lpstrFilter =
+        L"Practice files\0*.jpg;*.jpeg;*.png;*.bmp;*.tif;*.tiff;*.heic;*.pdf;*.docx;*.doc;*.txt\0"
+        L"Photos\0*.jpg;*.jpeg;*.png;*.bmp;*.tif;*.tiff;*.heic\0"
+        L"PDF (*.pdf)\0*.pdf\0Word (*.docx;*.doc)\0*.docx;*.doc\0UTF-8 (*.txt)\0*.txt\0";
+    dialog.lpstrFile = path.data();
+    dialog.nMaxFile = static_cast<DWORD>(path.size());
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_SHAREAWARE;
+    if (!GetOpenFileNameW(&dialog)) return {{}, CommDlgExtendedError() != 0};
+    return {std::filesystem::path(path.c_str()), false};
 }
 
 void WindowsInput::EnterChinese() {
