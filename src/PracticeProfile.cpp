@@ -158,7 +158,7 @@ bool PracticeProfile::Save(const Data& data) const {
 }
 
 void PracticeProfile::RecordCompletion(PracticeLanguage language, RoundMode mode,
-                                       const TypingSession& session, bool queueReview) {
+                                       const TypingSession& session) {
     saveFailed_ = true;
     if (path_.empty()) return;
     std::error_code error;
@@ -181,7 +181,7 @@ void PracticeProfile::RecordCompletion(PracticeLanguage language, RoundMode mode
         entry.cleanRounds = 0;
     }
 
-    if (queueReview) {
+    if (mode == RoundMode::Mistakes) {
         for (auto it = updated.queue.begin(); it != updated.queue.end();) {
             auto& [key, entry] = *it;
             const bool clean = key.first == language && !misses.count(entry.character) &&

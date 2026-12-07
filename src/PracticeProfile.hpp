@@ -31,7 +31,7 @@ public:
     const std::vector<PracticeRoundSummary>& History() const { return data_.history; }
     bool ReadFailed() const { return readFailed_; }
     bool SaveFailed() const { return saveFailed_; }
-    void RecordCompletion(PracticeLanguage language, RoundMode mode, const TypingSession& session, bool queueReview);
+    void RecordCompletion(PracticeLanguage language, RoundMode mode, const TypingSession& session);
 
 private:
     using ReviewQueue = std::map<std::pair<PracticeLanguage, char32_t>, ReviewEntry>;

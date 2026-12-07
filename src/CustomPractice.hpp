@@ -26,9 +26,16 @@ inline bool IsPracticeCharacter(PracticeLanguage language, char32_t character) {
     return han || punctuation;
 }
 
-inline bool IsCustomCharacter(PracticeLanguage language, char32_t character) {
+inline bool IsCustomCharacter(char32_t character) {
     return character == U'\n' || IsPracticeCharacter(PracticeLanguage::English, character) ||
-           (language == PracticeLanguage::Chinese && IsPracticeCharacter(language, character));
+           IsPracticeCharacter(PracticeLanguage::Chinese, character);
+}
+
+inline PracticeLanguage CustomPracticeLanguage(std::u32string_view text) {
+    for (const auto character : text) {
+        if (character > 0x7f && IsCustomCharacter(character)) return PracticeLanguage::Chinese;
+    }
+    return PracticeLanguage::English;
 }
 
 enum class TextLoadResult { Loaded, InvalidUtf8, ReadFailed };

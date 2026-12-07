@@ -65,7 +65,6 @@ struct ParagraphPosition {
 
 struct RoundPlan {
     RoundMode mode = RoundMode::Beginner;
-    bool queueReview = false;
     std::vector<const PracticePrompt*> items;
     std::vector<std::size_t> starts;
     std::vector<ParagraphPosition> paragraphPositions;
@@ -296,8 +295,8 @@ std::vector<int> InterfaceCharacters() {
         U"新手入门段落练习返回模式页第句累计有效输入选词请在候选中退格修正"
         U"拼音推荐查看全部错题常见错误上一页下一页完整错题明细继续更正大小写当前开关住"
         U"自定义文本正文导入本地文件开始滚动阅读换行读取失败格式无效无法录入保留上次已导入预览选择字符第个里含窗改并照片核取照识别此缺耗组支持更先获：、"
-        U"复习队列记录读取失败保存失败尚无优先级连续开始复习返回我的"
-        U"完成有错题的练习后会在这里看到记录同语言短句暂无匹配"
+        U"复习队列记录读取失败保存失败尚无优先级连续"
+        U"完成有错题的练习后会在这里看到记录"
         U"节奏暂无练习历史完成一轮练习后即可查看上一轮下一轮共第"
         U"每秒正确提交字符数练习时间秒前一段后一段·";
     const auto addCharacters = [&](std::u32string_view text) {
@@ -346,38 +345,19 @@ void DrawCharacter(const Font& font, char32_t character, Rectangle cell, int fon
 constexpr Rectangle kMineTabs[]{{176, 70, 132, 36}, {320, 70, 132, 36}};
 constexpr std::size_t kQueuePageSize = 7;
 constexpr Rectangle kQueueLanguages[]{{76, 170, 104, 34}, {191, 170, 104, 34}};
-constexpr Rectangle kQueueStart{805, 166, 233, 42};
 constexpr Rectangle kQueuePrev{741, 639, 93, 34};
 constexpr Rectangle kQueueNext{945, 639, 93, 34};
 
-MistakeSentenceProvider QueuePractice(PracticeLanguage language, const std::vector<ReviewEntry>& queue) {
-    std::vector<MistakeTarget> targets;
-    const auto bank = BankFor(language, RoundMode::Mistakes);
-    for (const auto& entry : queue) {
-        if (std::any_of(bank.begin, bank.begin + bank.size, [&](const PracticePrompt& prompt) {
-                return prompt.text.find(entry.character) != std::u32string_view::npos;
-            })) {
-            targets.push_back({entry.character, entry.priority});
-            if (targets.size() == 3) break;
-        }
-    }
-    return MistakeSentenceProvider(language, targets);
-}
-
 void DrawQueue(const Font& font, const PracticeProfile& profile, PracticeLanguage language,
-               const std::vector<ReviewEntry>& queue, std::size_t page, bool canReview, Vector2 mouse) {
+               const std::vector<ReviewEntry>& queue, std::size_t page, Vector2 mouse) {
     DrawButton(font, kQueueLanguages[0], u8"中文", mouse, language == PracticeLanguage::Chinese);
     DrawButton(font, kQueueLanguages[1], u8"英文", mouse, language == PracticeLanguage::English);
-    DrawButton(font, kQueueStart, u8"开始复习", mouse, false, canReview);
     if (queue.empty()) {
         if (!profile.ReadFailed()) {
             DrawLabel(font, u8"尚无复习记录", 76, 246, 24, kMuted);
             DrawLabel(font, u8"完成有错题的练习后，会在这里看到记录。", 76, 283, 20, kMuted);
         }
         return;
-    }
-    if (!canReview) {
-        DrawLabel(font, u8"同语言短句暂无匹配", 805, 211, 19, kMuted);
     }
     DrawLabel(font, u8"应输入", 86, 248, 21, kMuted);
     DrawLabel(font, u8"优先级", 438, 248, 21, kMuted);
@@ -699,8 +679,12 @@ constexpr float kParagraphTextTop = 112;
 constexpr int kParagraphCardBottom = kHeight - 20;
 constexpr float kParagraphTextBottom = kParagraphCardBottom - 16;
 
-float ParagraphAdvance(const Font& font, char32_t character, PracticeLanguage language, int textSize) {
-    if (language == PracticeLanguage::Chinese) return textSize * 0.84f;
+bool IsProportionalCharacter(char32_t character, PracticeLanguage language, bool mixed) {
+    return mixed ? IsPracticeCharacter(PracticeLanguage::English, character) : language == PracticeLanguage::English;
+}
+
+float ParagraphAdvance(const Font& font, char32_t character, PracticeLanguage language, int textSize, bool mixed) {
+    if (!IsProportionalCharacter(character, language, mixed) && character != U'\n') return textSize * 0.84f;
     if (character == U'\n') return textSize * 0.65f;
     int bytes = 0;
     const char* glyph = CodepointToUTF8(static_cast<int>(character), &bytes);
@@ -708,26 +692,28 @@ float ParagraphAdvance(const Font& font, char32_t character, PracticeLanguage la
 }
 
 std::vector<ParagraphPosition> WrapParagraph(const Font& font, std::u32string_view text,
-                                            PracticeLanguage language, int textSize) {
+                                            PracticeLanguage language, int textSize, bool mixed = false) {
     std::vector<ParagraphPosition> positions;
     positions.reserve(text.size());
     std::size_t row = 0;
     float x = 0;
     for (std::size_t index = 0; index < text.size(); ++index) {
-        if (language == PracticeLanguage::English && x > 0 && index != 0 &&
-            text[index - 1] == U' ' && text[index] != U' ' && text[index] != U'\n') {
+        const auto inWord = [=](char32_t ch) {
+            return ch != U' ' && ch != U'\n' && IsProportionalCharacter(ch, language, mixed);
+        };
+        if (x > 0 && index != 0 && !inWord(text[index - 1]) && inWord(text[index])) {
             float wordWidth = 0;
-            for (std::size_t letter = index; letter < text.size() && text[letter] != U' ' && text[letter] != U'\n'; ++letter) {
-                wordWidth += ParagraphAdvance(font, text[letter], language, textSize);
+            for (std::size_t letter = index; letter < text.size() && inWord(text[letter]); ++letter) {
+                wordWidth += ParagraphAdvance(font, text[letter], language, textSize, mixed);
             }
-            if (x + wordWidth > kParagraphWidth) {
+            if (x + wordWidth > kParagraphWidth && (!mixed || wordWidth <= kParagraphWidth)) {
                 ++row;
                 x = 0;
             }
         }
-        const float width = ParagraphAdvance(font, text[index], language, textSize);
+        const float width = ParagraphAdvance(font, text[index], language, textSize, mixed);
         const std::u32string_view closingPunctuation = U"，。！？；：、」）";
-        const bool keepPunctuation = language == PracticeLanguage::Chinese && index + 1 < text.size() &&
+        const bool keepPunctuation = (mixed || language == PracticeLanguage::Chinese) && index + 1 < text.size() &&
                                      closingPunctuation.find(text[index + 1]) != std::u32string_view::npos;
         const float wrapWidth = keepPunctuation ? width * 2 : width;
         if (x + wrapWidth > kParagraphWidth) {
@@ -783,7 +769,7 @@ void FitParagraph(const Font& font, std::u32string_view text, PracticeLanguage l
     const int maxSize = custom ? 34 : language == PracticeLanguage::English ? 40 : 38;
     const int minSize = custom ? maxSize : 24;
     for (int size = maxSize; size >= minSize; size -= 2) {
-        plan.paragraphPositions = WrapParagraph(font, text, language, size);
+        plan.paragraphPositions = WrapParagraph(font, text, language, size, custom);
         plan.paragraphTextSize = size;
         const auto rows = plan.paragraphPositions.back().row + 1;
         if (rows <= kParagraphRows) break;
@@ -793,7 +779,7 @@ void FitParagraph(const Font& font, std::u32string_view text, PracticeLanguage l
     plan.paragraphRowHeight = custom ? cellHeight + 12 :
                               rows > 1 ? (kParagraphTextBottom - kParagraphTextTop - cellHeight) / (rows - 1) :
                                          cellHeight;
-    AlignParagraphRows(text, language, plan.paragraphPositions);
+    if (!custom) AlignParagraphRows(text, language, plan.paragraphPositions);
 }
 
 std::size_t FirstParagraphRow(const RoundPlan& plan, std::size_t current) {
@@ -830,7 +816,7 @@ void DrawParagraph(const Font& font, const PracticeGlyphs& glyphs,
         const Rectangle cell = ParagraphCell(plan, index, next);
         const bool current = index == next;
         const Color color = index < next ? (session.IncorrectAt(index) ? kError : kGreen) : kInk;
-        if (english && text[index] == U' ') {
+        if ((custom || english) && text[index] == U' ') {
             if (custom) {
                 if (current) DrawRectangleLinesEx(cell, 2, kGreen);
                 if (index < next) {
@@ -844,7 +830,7 @@ void DrawParagraph(const Font& font, const PracticeGlyphs& glyphs,
         }
         if (current) DrawRectangleLinesEx(cell, 2, kGreen);
         const auto character = text[index] == U'\n' ? U'↵' : text[index];
-        if (english && character != U' ' && character != U'↵') {
+        if (IsProportionalCharacter(character, plan.items.front()->language, custom) && character != U'↵') {
             int bytes = 0;
             const char* glyph = CodepointToUTF8(static_cast<int>(character), &bytes);
             DrawLabel(font, glyph, cell.x, cell.y + (cell.height - plan.paragraphTextSize) / 2,
@@ -856,8 +842,6 @@ void DrawParagraph(const Font& font, const PracticeGlyphs& glyphs,
 }
 
 constexpr Rectangle kPreviewBox{kParagraphLeft - 8, 179, kParagraphWidth + 16, 384};
-constexpr Rectangle kCustomChinese{62, 115, 124, 38};
-constexpr Rectangle kCustomEnglish{196, 115, 124, 38};
 constexpr Rectangle kImportText{866, 115, 192, 38};
 constexpr Rectangle kStartCustom{866, 650, 192, 52};
 constexpr float kFilePreviewTop = kPreviewBox.y + 10;
@@ -866,7 +850,6 @@ constexpr int kFilePreviewSize = 25;
 constexpr std::size_t kFilePreviewRows = 10;
 
 struct CustomPreview {
-    PracticeLanguage language = PracticeLanguage::Chinese;
     std::u32string text;
     std::vector<ParagraphPosition> positions;
     std::string status;
@@ -888,7 +871,7 @@ struct CustomPreview {
         switch (imported.status) {
             case PracticeImportStatus::Loaded:
                 text = std::move(imported.text);
-                positions = WrapParagraph(font, text, language, kFilePreviewSize);
+                positions = WrapParagraph(font, text, PracticeLanguage::Chinese, kFilePreviewSize, true);
                 firstRow = 0;
                 SetStatus(imported.recognized ? u8"识别完成，请核对预览正文" : u8"已导入，请核对预览正文", false);
                 break;
@@ -905,7 +888,7 @@ struct CustomPreview {
                 SetStatus(u8"不支持此文件格式，请选择照片、PDF、Word 或 UTF-8 TXT");
                 break;
             case PracticeImportStatus::MissingOcrLanguage:
-                SetStatus(u8"缺少此语言的 Windows 文字识别组件");
+                SetStatus(u8"请安装 Windows 中文或英文文字识别组件");
                 break;
         }
     }
@@ -915,7 +898,7 @@ struct CustomPreview {
         if (file.failed) {
             SetStatus(u8"无法打开文件选择窗口");
         } else if (!file.path.empty()) {
-            pending = std::async(std::launch::async, ImportPracticePreview, file.path, language, std::cref(cancelled));
+            pending = std::async(std::launch::async, ImportPracticePreview, file.path, std::cref(cancelled));
             SetStatus(u8"正在提取文件正文", false);
         }
     }
@@ -926,13 +909,11 @@ struct CustomPreview {
             SetStatus(u8"请先导入含有正文的文件");
             return false;
         }
-        const auto unsupported = std::find_if(text.begin(), text.end(), [&](char32_t ch) {
-            return !IsCustomCharacter(language, ch);
-        });
+        const auto unsupported = std::find_if_not(text.begin(), text.end(), IsCustomCharacter);
         if (unsupported == text.end()) return true;
         const auto index = static_cast<std::size_t>(unsupported - text.begin());
         firstRow = std::min(positions[index].row, LastFirstRow());
-        SetStatus(TextFormat(u8"第 %zu 个字符 U+%04X 无法录入，请更换文件或语言",
+        SetStatus(TextFormat(u8"第 %zu 个字符 U+%04X 无法录入，请更换文件",
                              index + 1, static_cast<unsigned>(*unsupported)));
         return false;
     }
@@ -951,17 +932,7 @@ struct CustomPreview {
 
     void Update(const Font& font, const WindowsInput& ime, Vector2 mouse, bool clicked) {
         FinishImport(font);
-        if (clicked && !pending.valid()) {
-            if (CheckCollisionPointRec(mouse, kCustomChinese) || CheckCollisionPointRec(mouse, kCustomEnglish)) {
-                language = CheckCollisionPointRec(mouse, kCustomChinese) ? PracticeLanguage::Chinese :
-                                                                           PracticeLanguage::English;
-                positions = WrapParagraph(font, text, language, kFilePreviewSize);
-                firstRow = std::min(firstRow, LastFirstRow());
-                status.clear();
-            } else if (CheckCollisionPointRec(mouse, kImportText)) {
-                Import(ime);
-            }
-        }
+        if (clicked && !pending.valid() && CheckCollisionPointRec(mouse, kImportText)) Import(ime);
         if (CheckCollisionPointRec(mouse, kPreviewBox)) {
             const auto scroll = static_cast<int>(GetMouseWheelMove()) * 3;
             firstRow = std::clamp(static_cast<int>(firstRow) - scroll, 0, static_cast<int>(LastFirstRow()));
@@ -974,8 +945,6 @@ void DrawCustomPreview(const Font& font, const PracticeGlyphs& glyphs,
     DrawCard(70, 662);
     DrawLabel(font, kEntries[2], kParagraphLeft, 82, 27, kInk);
     const bool ready = !preview.pending.valid();
-    DrawButton(font, kCustomChinese, u8"中文", mouse, preview.language == PracticeLanguage::Chinese, ready);
-    DrawButton(font, kCustomEnglish, u8"英文", mouse, preview.language == PracticeLanguage::English, ready);
     DrawButton(font, kImportText, u8"导入文件", mouse, false, ready);
     DrawRectangleRec(kPreviewBox, kWall);
     DrawRectangleLinesEx(kPreviewBox, 1, kMuted);
@@ -990,10 +959,16 @@ void DrawCustomPreview(const Font& font, const PracticeGlyphs& glyphs,
         const auto original = preview.text[index];
         const auto character = original == U'\n' ? U'↵' :
                                (original < U' ' || (original >= 0x7f && original <= 0x9f)) ? U'?' : original;
-        const bool supported = IsCustomCharacter(preview.language, original);
+        const bool supported = IsCustomCharacter(original);
         if (!supported) DrawRectangleLinesEx(cell, 1, kError);
-        if (character != U' ') {
-            DrawCharacter(glyphs.For(font, character), character, cell, kFilePreviewSize, supported ? kInk : kError);
+        if (character == U' ') continue;
+        const Color color = supported ? kInk : kError;
+        if (IsPracticeCharacter(PracticeLanguage::English, character)) {
+            int bytes = 0;
+            DrawLabel(font, CodepointToUTF8(static_cast<int>(character), &bytes), cell.x,
+                      cell.y + (cell.height - kFilePreviewSize) / 2, kFilePreviewSize, color);
+        } else {
+            DrawCharacter(glyphs.For(font, character), character, cell, kFilePreviewSize, color);
         }
     }
     DrawLabel(font, u8"滚动阅读，练习时按 Enter 输入换行", kParagraphLeft, 578, 21, kMuted);
@@ -1012,10 +987,9 @@ Camera2D FitLayout(int width, int height) {
 }
 
 void StartRound(const Font& font, SentenceProvider& provider, RoundMode mode, RoundPlan& plan,
-                std::optional<TypingSession>& session, bool queueReview = false) {
+                std::optional<TypingSession>& session) {
     RoundPlan next;
     next.mode = mode;
-    next.queueReview = queueReview;
     std::u32string text;
     while (const auto* prompt = provider.NextSentence()) {
         next.starts.push_back(text.size());
@@ -1195,7 +1169,6 @@ int main(int argc, char* argv[]) {
         std::uint64_t chartPage = 0;
         PracticeLanguage queueLanguage = PracticeLanguage::Chinese;
         std::size_t queuePage = 0;
-        bool returnToMine = false;
         SettingsTab settingsTab = SettingsTab::Appearance;
         CustomPreview preview;
         std::optional<CustomSentenceProvider> customPractice;
@@ -1224,7 +1197,8 @@ int main(int argc, char* argv[]) {
             const bool hadPractice = session.has_value();
             const bool languagePage = page == Page::Chinese || page == Page::English;
             const bool custom = page == Page::Custom;
-            auto language = session ? round.items.front()->language : custom ? preview.language :
+            const bool customRound = session && round.items.front()->id == kCustomPromptId;
+            const auto language = session ? round.items.front()->language :
                                   page == Page::Chinese ? PracticeLanguage::Chinese : PracticeLanguage::English;
             if (custom && !session) preview.Update(font, ime, mouse, clicked);
             bool receivedCharacter = false;
@@ -1237,14 +1211,14 @@ int main(int argc, char* argv[]) {
             // The characters from one input poll share a timestamp, including a Chinese IME commit.
             const auto submittedAt = TypingSession::Clock::now();
             for (int character = GetCharPressed(); character != 0; character = GetCharPressed()) {
-                if (session && (custom ? (character != '\n' && IsCustomCharacter(language, character)) :
+                if (session && (customRound ? (character != '\n' && IsCustomCharacter(character)) :
                                           IsPracticeCharacter(language, character))) {
                     receivedCharacter = true;
                     session->Submit(character, submittedAt);
                 }
             }
             const bool enter = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER);
-            if (custom && session && !wasComplete && !session->Complete() &&
+            if (customRound && !wasComplete && !session->Complete() &&
                 !receivedCharacter && canUseCommands && enter) {
                 session->Submit(U'\n', submittedAt);
             }
@@ -1253,7 +1227,7 @@ int main(int argc, char* argv[]) {
                 resultErrors = session->MostCommonErrors(std::numeric_limits<std::size_t>::max());
                 const auto completedLanguage = round.items.front()->language;
                 mistakePractice.emplace(completedLanguage, session->Errors());
-                profile.RecordCompletion(completedLanguage, round.mode, *session, round.queueReview);
+                profile.RecordCompletion(completedLanguage, round.mode, *session);
                 historyBack = 0;
                 chartPage = 0;
             }
@@ -1263,7 +1237,7 @@ int main(int argc, char* argv[]) {
                     StartRound(font, *mistakePractice, RoundMode::Mistakes, round, session);
                 } else if (!receivedCharacter && enter) {
                     FixedSentenceProvider replay(round.items);
-                    StartRound(font, replay, round.mode, round, session, round.queueReview);
+                    StartRound(font, replay, round.mode, round, session);
                 } else if (clicked && !resultErrors.empty()) {
                     if (CheckCollisionPointRec(mouse, kReportButton)) {
                         fullReport = !fullReport;
@@ -1285,10 +1259,6 @@ int main(int argc, char* argv[]) {
                     session.reset();
                     round = {};
                     customPractice.reset();
-                    if (returnToMine) {
-                        page = Page::Mine;
-                        returnToMine = false;
-                    }
                 } else {
                     page = Page::Home;
                 }
@@ -1301,9 +1271,10 @@ int main(int argc, char* argv[]) {
             } else if (clicked && custom && !hadPractice && CheckCollisionPointRec(mouse, kStartCustom)) {
                 if (preview.Validate()) {
                     preview.status.clear();
-                    customPractice.emplace(language, preview.text);
+                    const auto customLanguage = CustomPracticeLanguage(preview.text);
+                    customPractice.emplace(customLanguage, preview.text);
                     StartRound(font, *customPractice, RoundMode::Paragraph, round, session);
-                    if (language == PracticeLanguage::Chinese) ime.EnterChinese();
+                    if (customLanguage == PracticeLanguage::Chinese) ime.EnterChinese();
                 }
             } else if (clicked && languagePage && !hadPractice) {
                 for (int index = 0; index < 2; ++index) {
@@ -1321,7 +1292,6 @@ int main(int argc, char* argv[]) {
             }
 
             std::vector<ReviewEntry> queue;
-            bool canReview = false;
             if (page == Page::Mine && clicked) {
                 if (CheckCollisionPointRec(mouse, kMineTabs[0])) mineTab = MineTab::Queue;
                 if (CheckCollisionPointRec(mouse, kMineTabs[1])) mineTab = MineTab::Rhythm;
@@ -1353,15 +1323,6 @@ int main(int argc, char* argv[]) {
                 queuePage = std::min(queuePage, lastPage);
                 if (clicked && queuePage > 0 && CheckCollisionPointRec(mouse, kQueuePrev)) --queuePage;
                 if (clicked && queuePage < lastPage && CheckCollisionPointRec(mouse, kQueueNext)) ++queuePage;
-                auto provider = QueuePractice(queueLanguage, queue);
-                canReview = provider.HasSentence() && !profile.ReadFailed();
-                if (clicked && canReview && CheckCollisionPointRec(mouse, kQueueStart)) {
-                    StartRound(font, provider, RoundMode::Mistakes, round, session, true);
-                    returnToMine = true;
-                    language = queueLanguage;
-                    page = queueLanguage == PracticeLanguage::Chinese ? Page::Chinese : Page::English;
-                    if (page == Page::Chinese) ime.EnterChinese();
-                }
             }
 
             const bool complete = session && session->Complete();
@@ -1445,7 +1406,7 @@ int main(int argc, char* argv[]) {
                 DrawCentered(font, status, 220, 22, kMuted);
             }
             if (page != Page::Home) {
-                const char* back = returnToMine ? u8"返回我的" : session ? (custom ? u8"返回预览" : u8"返回模式页") : u8"返回主界面";
+                const char* back = session ? (custom ? u8"返回预览" : u8"返回模式页") : u8"返回主界面";
                 DrawButton(font, kHomeButton, back, mouse);
             }
             if (!session) {
@@ -1455,7 +1416,7 @@ int main(int argc, char* argv[]) {
                     DrawButton(font, kMineTabs[1], u8"练习节奏", mouse, mineTab == MineTab::Rhythm);
                     DrawCard(123, 578);
                     if (mineTab == MineTab::Queue) {
-                        DrawQueue(font, profile, queueLanguage, queue, queuePage, canReview, mouse);
+                        DrawQueue(font, profile, queueLanguage, queue, queuePage, mouse);
                     } else {
                         DrawRhythm(font, profile, historyBack, chartPage, mouse);
                     }

@@ -1,7 +1,5 @@
 #pragma once
 
-#include "PracticeBank.hpp"
-
 #include <atomic>
 #include <filesystem>
 #include <optional>
@@ -15,7 +13,7 @@ struct PracticeImport {
     bool recognized = false;
 };
 
-PracticeImport ImportPracticeFile(const std::filesystem::path& path, PracticeLanguage language);
-PracticeImport ImportPracticePreview(const std::filesystem::path& path, PracticeLanguage language,
+PracticeImport ImportPracticeFile(const std::filesystem::path& path);
+PracticeImport ImportPracticePreview(const std::filesystem::path& path,
                                      const std::atomic_bool& cancelled);
 std::optional<int> RunPracticeImportWorker();

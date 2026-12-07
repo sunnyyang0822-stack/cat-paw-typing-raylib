@@ -2,10 +2,29 @@
 #include "../src/SentenceProvider.hpp"
 #include "../src/WindowsPracticeImport.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <filesystem>
 
-int main() {
+namespace {
+void CheckOcrFixtures(const std::filesystem::path& directory) {
+    const std::u32string clean = U"你好，where are you?\n今天下雨。小猫在家！";
+    const std::u32string tilted = U"小猫，welcome home!\nPlease type: ABC 123.";
+    const auto check = [&](const char* name, std::u32string_view expected) {
+        const auto imported = ImportPracticeFile(directory / name);
+        assert(imported.status == PracticeImportStatus::Loaded && imported.recognized);
+        assert(imported.text == expected);
+        assert(std::all_of(imported.text.begin(), imported.text.end(), IsCustomCharacter));
+    };
+    check("mixed-tilted.jpg", tilted);
+    check("mixed-scanned.pdf", clean + U"\n" + tilted);
+    check("mixed-clean.png", clean);
+    check("english-text-layer.pdf", U"Can cats nap? Yes, they can.\nPlease type: ABC 123.");
+    assert(ImportPracticeFile(directory / "blank-scan.png").status == PracticeImportStatus::Empty);
+}
+}
+
+int main(int argc, char** argv) {
     std::u32string text = U"unchanged";
     assert(DecodePracticeText("\xef\xbb\xbf" "A\r\nB\rC\nD", text) == TextLoadResult::Loaded);
     assert(text == U"A\nB\nC\nD");
@@ -14,14 +33,19 @@ int main() {
         assert(text == U"A\nB\nC\nD");
     }
     assert(IsPracticeWhitespace(U'\u3000'));
-    assert(IsCustomCharacter(PracticeLanguage::Chinese, U'，'));
-    assert(IsCustomCharacter(PracticeLanguage::Chinese, U' '));
-    assert(!IsCustomCharacter(PracticeLanguage::English, U'猫'));
-    assert(!IsCustomCharacter(PracticeLanguage::Chinese, U'🙂'));
-    assert(!IsCustomCharacter(PracticeLanguage::English, U'\t'));
+    assert(IsCustomCharacter(U'，'));
+    assert(IsCustomCharacter(U' '));
+    assert(IsCustomCharacter(U'猫'));
+    assert(!IsCustomCharacter(U'🙂'));
+    assert(!IsCustomCharacter(U'\t'));
+    assert(!IsCustomCharacter(U'\u00b7'));
+
+    assert(CustomPracticeLanguage(U"Hi, 猫!") == PracticeLanguage::Chinese);
+    assert(CustomPracticeLanguage(U"Hi, cat!") == PracticeLanguage::English);
+    assert(DecodePracticeText("A  cat", text) == TextLoadResult::Loaded && text == U"A  cat");
 
     const std::filesystem::path fixture("tests/fixtures/issue-13-zh.txt");
-    const auto imported = ImportPracticeFile(fixture, PracticeLanguage::Chinese);
+    const auto imported = ImportPracticeFile(fixture);
     assert(imported.status == PracticeImportStatus::Loaded);
     assert(imported.text == U"你好，\n小猫。");
     assert(ReadPracticeText(fixture / "missing.txt", text) == TextLoadResult::ReadFailed);
@@ -45,4 +69,6 @@ int main() {
     assert(session.Errors().size() == 2);
     session.Reset();
     assert(!session.Started() && session.Next() == 0 && session.Sentence() == U"A\nB");
+
+    if (argc > 1) CheckOcrFixtures(std::filesystem::u8path(argv[1]));
 }
