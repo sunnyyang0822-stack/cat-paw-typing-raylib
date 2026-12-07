@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cwctype>
 #include <limits>
 #include <string_view>
@@ -338,10 +339,6 @@ private:
         return std::all_of(word.text.begin(), word.text.end(), [](wchar_t ch) { return ch < 0x80; });
     }
 
-    static wchar_t NarrowAscii(wchar_t ch) {
-        return ch >= 0xff01 && ch <= 0xff5e ? static_cast<wchar_t>(ch - 0xfee0) : ch;
-    }
-
     static bool IsAsciiLetterOrDigit(wchar_t ch) {
         return (ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z') || (ch >= L'0' && ch <= L'9');
     }
@@ -350,18 +347,38 @@ private:
 
     static std::wstring Join(const Line& line, bool englishTokens = false) {
         std::wstring text;
+        float ideographHeight = 0;
         for (std::size_t index = 0; index < line.size(); ++index) {
             const auto& word = line[index];
             if (index > 0) {
                 const auto& previous = line[index - 1].bounds;
                 const float gap = word.bounds.X - Right(previous);
-                const bool cjkBoundary = text.back() >= 0x2000 && word.text.front() >= 0x2000;
-                const float threshold = cjkBoundary ? 0.35f : 0.16f;
+                const auto left = text.back();
+                const auto right = word.text.front();
+                float spaceThreshold = (left >= 0x2000 && right >= 0x2000 ? 0.35f : 0.16f) *
+                                       std::max(previous.Height, word.bounds.Height);
+                constexpr std::wstring_view wideStops = L"、。，；：！？";
+                if (wideStops.find(right) != std::wstring_view::npos) {
+                    spaceThreshold = std::max(spaceThreshold, 0.35f * std::max(previous.Height, word.bounds.Height));
+                }
+                if (wideStops.find(left) != std::wstring_view::npos) {
+                    // OCR boxes hug the ink. The right bearing of a fullwidth stop is
+                    // part of its own cell, even if the next character is Latin.
+                    const auto cell = ideographHeight > 0 ? ideographHeight : word.bounds.Height;
+                    const float bearing = std::wstring_view(L"、。，").find(left) != std::wstring_view::npos
+                                          ? 0.87f : 0.65f;
+                    spaceThreshold = std::max(spaceThreshold, bearing * cell);
+                }
                 const bool englishBoundary = englishTokens && IsAsciiLetterOrDigit(text.back()) &&
                                              IsAsciiLetterOrDigit(word.text.front());
-                if (englishBoundary || gap > threshold * std::max(previous.Height, word.bounds.Height)) text += L' ';
+                if (englishBoundary || gap > spaceThreshold) text += L' ';
             }
             text += word.text;
+            if (std::any_of(word.text.begin(), word.text.end(), [](wchar_t ch) {
+                    return ch >= 0x3400 && ch <= 0x9fff;
+                })) {
+                ideographHeight = word.bounds.Height;
+            }
         }
         return text;
     }
@@ -370,7 +387,7 @@ private:
     // for overlapping Latin runs when both engines agree on the printed characters.
     static Line MergeEnglish(const Line& line, const std::vector<Line>& english) {
         const bool latinOnly = std::all_of(line.begin(), line.end(), [](const Word& word) {
-            return std::all_of(word.text.begin(), word.text.end(), [](wchar_t ch) { return NarrowAscii(ch) < 0x80; });
+            return std::all_of(word.text.begin(), word.text.end(), [](wchar_t ch) { return ch < 0x80 || (ch >= 0xff01 && ch <= 0xff5e); });
         });
         Line merged;
         for (std::size_t first = 0; first < line.size();) {
@@ -406,11 +423,13 @@ private:
             });
             std::wstring recognized;
             for (const auto& word : matches) recognized += word.text;
-            if (latinOnly) {
-                // An English line can be returned with fullwidth punctuation by the Chinese engine.
-                std::transform(base.begin(), base.end(), base.begin(), NarrowAscii);
-            }
-            if (base == recognized && !matches.empty()) {
+            const float edgeTolerance = span.Height * 0.35f;
+            // Prefer the English recognizer for a fully covered Latin line. In mixed lines
+            // require the spelling to agree so the OCR pass cannot alter Chinese content.
+            const bool coversLatinLine = latinOnly && !matches.empty() &&
+                                         std::abs(matches.front().bounds.X - span.X) <= edgeTolerance &&
+                                         std::abs(Right(matches.back().bounds) - Right(span)) <= edgeTolerance;
+            if (!matches.empty() && (base == recognized || coversLatinLine)) {
                 merged.push_back({Join(matches, true), span});
             } else {
                 merged.insert(merged.end(), line.begin() + first, line.begin() + end);
