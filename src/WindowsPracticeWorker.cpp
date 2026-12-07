@@ -37,15 +37,14 @@ bool WriteBytes(HANDLE output, const void* data, std::size_t size) {
     return true;
 }
 
-PracticeImport ImportPdfInWorker(const std::filesystem::path& path, PracticeLanguage language,
+PracticeImport ImportPdfInWorker(const std::filesystem::path& path,
                                  const std::atomic_bool& cancelled) {
     const PracticeImport error{PracticeImportStatus::ReadFailed, {}, true};
     std::wstring executable(32768, L'\0');
     const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
     if (!length || length == executable.size()) return error;
     executable.resize(length);
-    std::wstring command = L"\"" + executable + L"\" " + kImportWorkerArgument + L" \"" + path.wstring() +
-                           (language == PracticeLanguage::Chinese ? L"\" zh" : L"\" en");
+    std::wstring command = L"\"" + executable + L"\" " + kImportWorkerArgument + L" \"" + path.wstring() + L"\"";
 
     SECURITY_ATTRIBUTES inheritable{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     Handle reader;
@@ -115,12 +114,12 @@ PracticeImport ImportPdfInWorker(const std::filesystem::path& path, PracticeLang
 }
 }  // namespace
 
-PracticeImport ImportPracticePreview(const std::filesystem::path& path, PracticeLanguage language,
+PracticeImport ImportPracticePreview(const std::filesystem::path& path,
                                      const std::atomic_bool& cancelled) {
     std::wstring extension = path.extension().wstring();
     for (auto& letter : extension) letter = static_cast<wchar_t>(std::towlower(letter));
     // The Windows PDF renderer loads Direct3D. Keep its lifetime separate from raylib's graphics context.
-    return extension == L".pdf" ? ImportPdfInWorker(path, language, cancelled) : ImportPracticeFile(path, language);
+    return extension == L".pdf" ? ImportPdfInWorker(path, cancelled) : ImportPracticeFile(path);
 }
 
 std::optional<int> RunPracticeImportWorker() {
@@ -131,14 +130,13 @@ std::optional<int> RunPracticeImportWorker() {
         LocalFree(args);
         return std::nullopt;
     }
-    if (count != 4) {
+    if (count != 3) {
         LocalFree(args);
         return 1;
     }
     const std::filesystem::path path(args[2]);
-    const auto language = std::wstring_view(args[3]) == L"zh" ? PracticeLanguage::Chinese : PracticeLanguage::English;
     LocalFree(args);
-    const auto result = ImportPracticeFile(path, language);
+    const auto result = ImportPracticeFile(path);
     const Handle output{GetStdHandle(STD_OUTPUT_HANDLE)};
     const auto status = static_cast<unsigned char>(result.status);
     return WriteBytes(output.value, &status, sizeof status) &&

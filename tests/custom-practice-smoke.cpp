@@ -14,14 +14,18 @@ int main() {
         assert(text == U"A\nB\nC\nD");
     }
     assert(IsPracticeWhitespace(U'\u3000'));
-    assert(IsCustomCharacter(PracticeLanguage::Chinese, U'，'));
-    assert(IsCustomCharacter(PracticeLanguage::Chinese, U' '));
-    assert(!IsCustomCharacter(PracticeLanguage::English, U'猫'));
-    assert(!IsCustomCharacter(PracticeLanguage::Chinese, U'🙂'));
-    assert(!IsCustomCharacter(PracticeLanguage::English, U'\t'));
+    assert(IsCustomCharacter(U'，'));
+    assert(IsCustomCharacter(U' '));
+    assert(IsCustomCharacter(U'猫'));
+    assert(!IsCustomCharacter(U'🙂'));
+    assert(!IsCustomCharacter(U'\t'));
+
+    assert(CustomPracticeLanguage(U"Hi, 猫!") == PracticeLanguage::Chinese);
+    assert(CustomPracticeLanguage(U"Hi, cat!") == PracticeLanguage::English);
+    assert(DecodePracticeText("A  cat", text) == TextLoadResult::Loaded && text == U"A  cat");
 
     const std::filesystem::path fixture("tests/fixtures/issue-13-zh.txt");
-    const auto imported = ImportPracticeFile(fixture, PracticeLanguage::Chinese);
+    const auto imported = ImportPracticeFile(fixture);
     assert(imported.status == PracticeImportStatus::Loaded);
     assert(imported.text == U"你好，\n小猫。");
     assert(ReadPracticeText(fixture / "missing.txt", text) == TextLoadResult::ReadFailed);

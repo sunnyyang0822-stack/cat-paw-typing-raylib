@@ -29,6 +29,7 @@
 #include <limits>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 namespace {
 using namespace PracticeWinRT;
@@ -223,16 +224,20 @@ std::wstring ExtractLegacyWord(const std::filesystem::path& path) {
 
 class ImageRecognizer {
 public:
-    explicit ImageRecognizer(PracticeLanguage language) : language_(language) {
+    ImageRecognizer() {
         ComPtr<LanguageFactory> languages;
         GetFactory(L"Windows.Globalization.Language", kLanguageFactory, languages.RawOut());
-        ComPtr<IInspectable> selected;
-        const RuntimeString tag(language == PracticeLanguage::Chinese ? L"zh-Hans-CN" : L"en-US");
-        Check(languages->CreateLanguage(tag.Get(), selected.Out()));
         ComPtr<OcrEngineStatics> ocr;
         GetFactory(L"Windows.Media.Ocr.OcrEngine", kOcrEngineStatics, ocr.RawOut());
-        Check(ocr->TryCreateFromLanguage(selected.Get(), engine_.Out()));
-        if (!engine_.Get()) throw Status::MissingOcrLanguage;
+        const auto createEngine = [&](const wchar_t* tag, ComPtr<OcrEngine>& engine) {
+            ComPtr<IInspectable> selected;
+            const RuntimeString name(tag);
+            Check(languages->CreateLanguage(name.Get(), selected.Out()));
+            Check(ocr->TryCreateFromLanguage(selected.Get(), engine.Out()));
+        };
+        createEngine(L"zh-Hans-CN", chinese_);
+        createEngine(L"en-US", english_);
+        if (!chinese_.Get() && !english_.Get()) throw Status::MissingOcrLanguage;
         Check(ocr->GetMaxImageDimension(&maxSize_));
 
         Check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
@@ -276,56 +281,143 @@ public:
         ComPtr<IInspectable> softwareBitmap;
         Check(nativeBitmap_->CreateFromWICBitmap(bitmap.Get(), TRUE, kSoftwareBitmap, softwareBitmap.RawOut()));
 
-        ComPtr<AsyncOperation<OcrResult>> operation;
-        Check(engine_->RecognizeAsync(softwareBitmap.Get(), operation.Out()));
-        WaitFor(operation.Get());
-        ComPtr<OcrResult> result;
-        Check(operation->GetResults(result.Out()));
-        ComPtr<OcrLines> lines;
-        Check(result->GetLines(lines.Out()));
-        UINT32 size = 0;
-        Check(lines->GetSize(&size));
+        const auto chinese = Recognize(chinese_.Get(), softwareBitmap.Get());
+        const auto english = Recognize(english_.Get(), softwareBitmap.Get());
         std::wstring text;
-        for (UINT32 index = 0; index < size; ++index) {
-            ComPtr<OcrLine> line;
-            Check(lines->GetAt(index, line.Out()));
-            AppendLine(text, ReadLine(line.Get()));
+        if (chinese.empty()) {
+            for (const auto& line : english) AppendLine(text, Join(line, true));
+        } else {
+            for (const auto& line : chinese) AppendLine(text, Join(MergeEnglish(line, english)));
         }
         return text;
     }
 
 private:
-    std::wstring ReadLine(OcrLine* line) const {
-        RuntimeString value;
-        Check(line->GetText(value.Out()));
-        if (language_ == PracticeLanguage::English) return std::wstring(value.View());
-
-        // Windows OCR inserts spaces between Chinese words. Use their image bounds
-        // to retain spacing where there is a visible gap in the source.
-        ComPtr<OcrWords> words;
-        Check(line->GetWords(words.Out()));
-        UINT32 size = 0;
-        Check(words->GetSize(&size));
+    struct Word {
         std::wstring text;
-        Rect previous{};
-        for (UINT32 index = 0; index < size; ++index) {
-            ComPtr<OcrWord> word;
-            Check(words->GetAt(index, word.Out()));
-            RuntimeString content;
-            Check(word->GetText(content.Out()));
-            const auto characters = content.View();
-            if (characters.empty()) continue;
-            Rect bounds{};
-            Check(word->GetBoundingRect(&bounds));
-            if (!text.empty()) {
-                const bool chineseBoundary = text.back() >= 0x2000 && characters.front() >= 0x2000;
-                const float gap = bounds.X - previous.X - previous.Width;
-                if (!chineseBoundary || gap > 0.35f * std::max(bounds.Height, previous.Height)) text += L' ';
+        Rect bounds;
+    };
+    using Line = std::vector<Word>;
+
+    static std::vector<Line> Recognize(OcrEngine* engine, IInspectable* bitmap) {
+        if (!engine) return {};
+        ComPtr<AsyncOperation<OcrResult>> operation;
+        Check(engine->RecognizeAsync(bitmap, operation.Out()));
+        WaitFor(operation.Get());
+        ComPtr<OcrResult> result;
+        Check(operation->GetResults(result.Out()));
+        ComPtr<OcrLines> lines;
+        Check(result->GetLines(lines.Out()));
+        UINT32 count = 0;
+        Check(lines->GetSize(&count));
+        std::vector<Line> output;
+        for (UINT32 index = 0; index < count; ++index) {
+            ComPtr<OcrLine> line;
+            Check(lines->GetAt(index, line.Out()));
+            ComPtr<OcrWords> words;
+            Check(line->GetWords(words.Out()));
+            UINT32 size = 0;
+            Check(words->GetSize(&size));
+            Line entries;
+            for (UINT32 wordIndex = 0; wordIndex < size; ++wordIndex) {
+                ComPtr<OcrWord> word;
+                Check(words->GetAt(wordIndex, word.Out()));
+                RuntimeString content;
+                Check(word->GetText(content.Out()));
+                if (content.View().empty()) continue;
+                Rect bounds{};
+                Check(word->GetBoundingRect(&bounds));
+                entries.push_back({std::wstring(content.View()), bounds});
             }
-            text.append(characters);
-            previous = bounds;
+            if (!entries.empty()) output.push_back(std::move(entries));
         }
-        return text.empty() ? std::wstring(value.View()) : text;
+        return output;
+    }
+
+    static bool IsAscii(const Word& word) {
+        return std::all_of(word.text.begin(), word.text.end(), [](wchar_t ch) { return ch < 0x80; });
+    }
+
+    static wchar_t NarrowAscii(wchar_t ch) {
+        return ch >= 0xff01 && ch <= 0xff5e ? static_cast<wchar_t>(ch - 0xfee0) : ch;
+    }
+
+    static bool IsAsciiLetterOrDigit(wchar_t ch) {
+        return (ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z') || (ch >= L'0' && ch <= L'9');
+    }
+
+    static float Right(Rect bounds) { return bounds.X + bounds.Width; }
+
+    static std::wstring Join(const Line& line, bool englishTokens = false) {
+        std::wstring text;
+        for (std::size_t index = 0; index < line.size(); ++index) {
+            const auto& word = line[index];
+            if (index > 0) {
+                const auto& previous = line[index - 1].bounds;
+                const float gap = word.bounds.X - Right(previous);
+                const bool cjkBoundary = text.back() >= 0x2000 && word.text.front() >= 0x2000;
+                const float threshold = cjkBoundary ? 0.35f : 0.16f;
+                const bool englishBoundary = englishTokens && IsAsciiLetterOrDigit(text.back()) &&
+                                             IsAsciiLetterOrDigit(word.text.front());
+                if (englishBoundary || gap > threshold * std::max(previous.Height, word.bounds.Height)) text += L' ';
+            }
+            text += word.text;
+        }
+        return text;
+    }
+
+    // Keep the Chinese result as the reading order. Use English token boundaries
+    // for overlapping Latin runs when both engines agree on the printed characters.
+    static Line MergeEnglish(const Line& line, const std::vector<Line>& english) {
+        const bool latinOnly = std::all_of(line.begin(), line.end(), [](const Word& word) {
+            return std::all_of(word.text.begin(), word.text.end(), [](wchar_t ch) { return NarrowAscii(ch) < 0x80; });
+        });
+        Line merged;
+        for (std::size_t first = 0; first < line.size();) {
+            if (!latinOnly && !IsAscii(line[first])) {
+                merged.push_back(line[first++]);
+                continue;
+            }
+            std::size_t end = first + 1;
+            while (end < line.size() && (latinOnly || IsAscii(line[end]))) ++end;
+            Rect span = line[first].bounds;
+            std::wstring base;
+            for (auto index = first; index < end; ++index) {
+                const auto& word = line[index];
+                base += word.text;
+                const float bottom = std::max(span.Y + span.Height, word.bounds.Y + word.bounds.Height);
+                span.Width = std::max(Right(span), Right(word.bounds)) - span.X;
+                span.Y = std::min(span.Y, word.bounds.Y);
+                span.Height = bottom - span.Y;
+            }
+            Line matches;
+            for (const auto& englishLine : english) {
+                for (const auto& word : englishLine) {
+                    const Rect box = word.bounds;
+                    const float center = box.X + box.Width * 0.5f;
+                    const float overlap = std::min(span.Y + span.Height, box.Y + box.Height) -
+                                          std::max(span.Y, box.Y);
+                    if (center >= span.X && center <= Right(span) &&
+                        overlap > std::min(span.Height, box.Height) * 0.5f) matches.push_back(word);
+                }
+            }
+            std::sort(matches.begin(), matches.end(), [](const Word& a, const Word& b) {
+                return a.bounds.X < b.bounds.X;
+            });
+            std::wstring recognized;
+            for (const auto& word : matches) recognized += word.text;
+            if (latinOnly) {
+                // An English line can be returned with fullwidth punctuation by the Chinese engine.
+                std::transform(base.begin(), base.end(), base.begin(), NarrowAscii);
+            }
+            if (base == recognized && !matches.empty()) {
+                merged.push_back({Join(matches, true), span});
+            } else {
+                merged.insert(merged.end(), line.begin() + first, line.begin() + end);
+            }
+            first = end;
+        }
+        return merged;
     }
 
     static WICBitmapTransformOptions ExifRotation(IWICBitmapFrameDecode* frame) {
@@ -345,9 +437,9 @@ private:
         return orientation >= 1 && orientation <= 8 ? transforms[orientation] : WICBitmapTransformRotate0;
     }
 
-    PracticeLanguage language_;
     UINT32 maxSize_ = 0;
-    ComPtr<OcrEngine> engine_;
+    ComPtr<OcrEngine> chinese_;
+    ComPtr<OcrEngine> english_;
     ComPtr<IWICImagingFactory> imaging_;
     ComPtr<SoftwareBitmapNativeFactory> nativeBitmap_;
 };
@@ -417,7 +509,7 @@ void DecodeWindowsText(std::wstring_view source, std::u32string& text) {
 
 }  // namespace
 
-PracticeImport ImportPracticeFile(const std::filesystem::path& path, PracticeLanguage language) {
+PracticeImport ImportPracticeFile(const std::filesystem::path& path) {
     std::wstring extension = path.extension().wstring();
     for (auto& letter : extension) letter = static_cast<wchar_t>(std::towlower(letter));
     const bool image = extension == L".jpg" || extension == L".jpeg" || extension == L".png" ||
@@ -438,7 +530,7 @@ PracticeImport ImportPracticeFile(const std::filesystem::path& path, PracticeLan
             } else if (extension == L".doc") {
                 DecodeWindowsText(ExtractLegacyWord(path), text);
             } else {
-                const ImageRecognizer recognizer(language);
+                const ImageRecognizer recognizer;
                 if (pdf) {
                     DecodeWindowsText(RecognizePdf(path, recognizer), text);
                 } else {
