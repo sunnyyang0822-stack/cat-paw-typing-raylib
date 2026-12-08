@@ -251,9 +251,9 @@ DesktopWorkArea GetDesktopWorkArea() {
     return {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
 }
 
-ClackCompanion::ClackCompanion() {
+ClackCompanion::ClackCompanion(bool startPet) {
     ReadPreferences();
-    Start();
+    if (startPet) Start();
 }
 
 void ClackCompanion::ReadPreferences() {
@@ -415,7 +415,8 @@ bool ClackCompanion::Starting() const {
     return process_ && !thumbnail_ && WaitForSingleObject(process_, 0) == WAIT_TIMEOUT;
 }
 
-void ClackCompanion::Update(void* gameWindow, int previewTop, int previewHeight, bool showPreview) {
+void ClackCompanion::Update(void* gameWindow, int previewTop, int previewHeight, bool showPreview,
+                            unsigned char opacity) {
     const auto game = static_cast<HWND>(gameWindow);
     if (!game || !process_) {
         return;
@@ -476,8 +477,9 @@ void ClackCompanion::Update(void* gameWindow, int previewTop, int previewHeight,
     }
 
     DWM_THUMBNAIL_PROPERTIES properties{};
-    properties.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE;
+    properties.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY;
     properties.fVisible = TRUE;
+    properties.opacity = opacity;
     if (client.right <= 0 || previewHeight <= 0) {
         return;
     }
@@ -523,9 +525,10 @@ void ClackCompanion::Update(void* gameWindow, int previewTop, int previewHeight,
                                    properties.rcSource.right, properties.rcSource.bottom,
                                    properties.rcDestination.left, properties.rcDestination.top,
                                    properties.rcDestination.right, properties.rcDestination.bottom};
-    if ((rects != thumbnailRects_ || !thumbnailVisible_) &&
+    if ((rects != thumbnailRects_ || opacity != thumbnailOpacity_ || !thumbnailVisible_) &&
         SUCCEEDED(DwmUpdateThumbnailProperties(thumbnail_, &properties))) {
         thumbnailRects_ = rects;
+        thumbnailOpacity_ = opacity;
         thumbnailVisible_ = true;
     }
 }

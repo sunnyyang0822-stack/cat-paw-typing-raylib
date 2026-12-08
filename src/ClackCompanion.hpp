@@ -20,12 +20,12 @@ enum class SettingChange { Idle, Applying, Failed };
 
 class ClackCompanion {
 public:
-    ClackCompanion();
+    explicit ClackCompanion(bool startPet = true);
     ~ClackCompanion();
     ClackCompanion(const ClackCompanion&) = delete;
     ClackCompanion& operator=(const ClackCompanion&) = delete;
 
-    void Update(void* gameWindow, int previewTop, int previewHeight, bool showPreview);
+    void Update(void* gameWindow, int previewTop, int previewHeight, bool showPreview, unsigned char opacity = 255);
     bool Ready() const { return thumbnail_ != nullptr; }
     bool Starting() const;
     int Preference(CatSetting setting) const { return preferences_[static_cast<int>(setting)]; }
@@ -46,6 +46,7 @@ private:
     void* window_ = nullptr;
     void* thumbnail_ = nullptr;
     std::array<long, 8> thumbnailRects_{};
+    unsigned char thumbnailOpacity_ = 255;
     bool thumbnailVisible_ = false;
     void* settingsWindow_ = nullptr;
     void* settingsHook_ = nullptr;

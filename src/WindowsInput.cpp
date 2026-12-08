@@ -40,6 +40,7 @@ WindowsInput::WindowsInput(void* window) : window_(window) {
 WindowsInput::~WindowsInput() {
     // Windows handles the input layout after the game window loses focus.
     CancelComposition();
+    ClearCandidateCaret();
     RemoveWindowSubclass(static_cast<HWND>(window_), InputWindowProc, kInputSubclass);
 }
 
@@ -91,6 +92,7 @@ void WindowsInput::EnterChinese() {
 
 void WindowsInput::LeaveChinese() {
     CancelComposition();
+    ClearCandidateCaret();
     chinesePractice_ = false;
     if (previousLayout_ && UsesWindowInputLayout() && GetForegroundWindow() == window_ &&
         GetKeyboardLayout(0) == chineseLayout_) {
@@ -155,13 +157,51 @@ void WindowsInput::ReadComposition() {
     ImmReleaseContext(window, context);
 }
 
-void WindowsInput::PlaceCandidates(int x, int top, int bottom) {
-    candidateX_ = x;
+void WindowsInput::PlaceCandidates(int left, int top, int right, int bottom) {
+    const bool moved = left != candidateLeft_ || top != candidateTop_ ||
+                       right != candidateRight_ || bottom != candidateBottom_;
+    candidateLeft_ = left;
     candidateTop_ = top;
+    candidateRight_ = right;
     candidateBottom_ = bottom;
+    if (chinesePractice_ && GetFocus() == window_) {
+        // Some IMEs follow the native caret instead of the IMM placement forms.
+        const int height = bottom - top;
+        const bool recreate = caretHeight_ != height;
+        if (recreate) {
+            ClearCandidateCaret();
+            if (CreateCaret(static_cast<HWND>(window_), nullptr, 1, height)) caretHeight_ = height;
+        }
+        if (caretHeight_ && (moved || recreate)) SetCaretPos(left, top);
+    }
+    if (moved && composing_) UpdateCandidatePosition();
+}
+
+void WindowsInput::ClearCandidateCaret() {
+    if (!caretHeight_) return;
+    DestroyCaret();
+    caretHeight_ = 0;
+}
+
+void WindowsInput::UpdateCandidatePosition() const {
+    // Keep the system candidate list clear of the entire scaled character cell.
+    const auto window = static_cast<HWND>(window_);
+    if (const HIMC context = ImmGetContext(window)) {
+        COMPOSITIONFORM composition{};
+        composition.dwStyle = CFS_POINT;
+        composition.ptCurrentPos = {candidateLeft_, candidateTop_};
+        ImmSetCompositionWindow(context, &composition);
+        CANDIDATEFORM candidate{};
+        candidate.dwStyle = CFS_EXCLUDE;
+        candidate.ptCurrentPos = {candidateLeft_, candidateBottom_};
+        candidate.rcArea = {candidateLeft_, candidateTop_, candidateRight_, candidateBottom_};
+        ImmSetCandidateWindow(context, &candidate);
+        ImmReleaseContext(window, context);
+    }
 }
 
 void WindowsInput::ObserveMessage(unsigned int message, unsigned long long parameter, unsigned long long flags) {
+    if (message == WM_KILLFOCUS) ClearCandidateCaret();
     if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && !(flags & (1ULL << 30))) {
         ++keyPresses_;
     }
@@ -179,20 +219,7 @@ void WindowsInput::ObserveMessage(unsigned int message, unsigned long long param
     if (message == WM_IME_STARTCOMPOSITION) {
         composing_ = true;
         pinyin_.clear();
-        // Keep Windows' own candidate list next to the current character.
-        const auto window = static_cast<HWND>(window_);
-        if (const HIMC context = ImmGetContext(window)) {
-            COMPOSITIONFORM composition{};
-            composition.dwStyle = CFS_POINT;
-            composition.ptCurrentPos = {candidateX_, candidateTop_};
-            ImmSetCompositionWindow(context, &composition);
-            CANDIDATEFORM candidate{};
-            candidate.dwStyle = CFS_EXCLUDE;
-            candidate.ptCurrentPos = {candidateX_, candidateBottom_};
-            candidate.rcArea = {candidateX_, candidateTop_, candidateX_ + 48, candidateBottom_};
-            ImmSetCandidateWindow(context, &candidate);
-            ImmReleaseContext(window, context);
-        }
+        UpdateCandidatePosition();
     }
     if (message == WM_IME_COMPOSITION && (flags & (GCS_COMPSTR | GCS_COMPREADSTR))) {
         composing_ = true;
