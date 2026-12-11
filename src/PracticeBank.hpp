@@ -13,14 +13,14 @@ struct PinyinSpan {
     std::string_view syllables;
 };
 
-struct PracticePrompt {
+struct Question {
     std::string_view id;
     PracticeLanguage language;
     std::u32string_view text;
     std::array<PinyinSpan, 6> pinyin{};
 };
 
-inline constexpr PracticePrompt kChineseShorts[]{
+inline constexpr Question kChineseShorts[]{
     {"zh01", PracticeLanguage::Chinese, U"你好，小猫今天过得好吗？",
      {{{0, U"你好", "ni hao"}, {3, U"小猫", "xiao mao"}, {5, U"今天", "jin tian"}, {7, U"过得", "guo de"}, {9, U"好吗", "hao ma"}}}},
     {"zh02", PracticeLanguage::Chinese, U"小船慢慢靠岸停在树旁。",
@@ -63,7 +63,7 @@ inline constexpr PracticePrompt kChineseShorts[]{
      {{{0, U"雨", "yu"}, {1, U"停了", "ting le"}, {4, U"我们", "wo men"}, {6, U"出门", "chu men"}, {8, U"去", "qu"}, {9, U"走走", "zou zou"}}}},
 };
 
-inline constexpr PracticePrompt kEnglishShorts[]{
+inline constexpr Question kEnglishShorts[]{
     {"en01", PracticeLanguage::English, U"Can cats nap?"},
     {"en02", PracticeLanguage::English, U"Is the tea warm?"},
     {"en03", PracticeLanguage::English, U"Can a duck hum?"},
@@ -86,7 +86,7 @@ inline constexpr PracticePrompt kEnglishShorts[]{
     {"en20", PracticeLanguage::English, U"Turn left at the oak."},
 };
 
-inline constexpr PracticePrompt kChineseParagraphs[]{
+inline constexpr Question kChineseParagraphs[]{
     {"zhp01", PracticeLanguage::Chinese,
      U"雨停了，小猫来到窗边，看见一只小鸟落在刚被雨水洗过的桂花树上，脚下的细枝被压得轻轻晃动。"
      U"小鸟抖掉翅膀上的水珠，又跳到稍高的枝头，歪着脑袋朝小猫这边看了一眼，还啄了啄紧挨着叶柄的一粒小果子，果子随即滚落到草丛里。"
@@ -119,7 +119,7 @@ inline constexpr PracticePrompt kChineseParagraphs[]{
      U"回家的路上，他一直小心抱着风筝，生怕碰坏它的尾巴，快到家时还说明天想再来这片草地，给风筝换一条更亮的红纸尾巴，好让外婆远远就能认出来。"},
 };
 
-inline constexpr PracticePrompt kEnglishParagraphs[]{
+inline constexpr Question kEnglishParagraphs[]{
     {"enp01", PracticeLanguage::English,
      U"Rain fell softly while the cat slept on a rug beside the back door, with one paw tucked under its chin and its tail curled around the edge of the rug. When the sun came out, a thin patch of light moved across the floor and reached the bottom of the stairs. "
      U"The cat followed it to the window and watched a sparrow shake water from its wings on the fence. Soon the bird flew away, leaving a row of tiny drops along the wood that caught the sunlight whenever the fence shook in the wind. "
@@ -142,17 +142,17 @@ inline constexpr PracticePrompt kEnglishParagraphs[]{
      U"Ben went back inside to get his book and read beside the sleeping dog until someone called from the pavement, and the dog wagged its tail before it even opened its eyes."},
 };
 
-struct PromptBank {
-    const PracticePrompt* begin;
+struct QuestionBank {
+    const Question* begin;
     std::size_t size;
 };
 
 template<std::size_t N>
-constexpr PromptBank Prompts(const PracticePrompt (&prompts)[N]) { return {prompts, N}; }
+constexpr QuestionBank MakeQuestionBank(const Question (&questions)[N]) { return {questions, N}; }
 
-inline PromptBank BankFor(PracticeLanguage language, RoundMode mode) {
+inline QuestionBank BankFor(PracticeLanguage language, RoundMode mode) {
     if (mode == RoundMode::Paragraph) {
-        return language == PracticeLanguage::Chinese ? Prompts(kChineseParagraphs) : Prompts(kEnglishParagraphs);
+        return language == PracticeLanguage::Chinese ? MakeQuestionBank(kChineseParagraphs) : MakeQuestionBank(kEnglishParagraphs);
     }
-    return language == PracticeLanguage::Chinese ? Prompts(kChineseShorts) : Prompts(kEnglishShorts);
+    return language == PracticeLanguage::Chinese ? MakeQuestionBank(kChineseShorts) : MakeQuestionBank(kEnglishShorts);
 }

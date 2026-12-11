@@ -1,5 +1,5 @@
 #include "../src/CustomPractice.hpp"
-#include "../src/SentenceProvider.hpp"
+#include "../src/QuestionSource.hpp"
 #include "../src/WindowsPracticeImport.hpp"
 
 #include <algorithm>
@@ -51,24 +51,24 @@ int main(int argc, char** argv) {
     assert(ReadPracticeText(fixture / "missing.txt", text) == TextLoadResult::ReadFailed);
 
     std::u32string draft = U"A\nB";
-    CustomSentenceProvider custom(PracticeLanguage::English, draft);
-    const auto* prompt = custom.NextSentence();
-    assert(custom.NextSentence() == nullptr);
+    CustomSource custom(PracticeLanguage::English, draft);
+    const auto* question = custom.NextQuestion();
+    assert(custom.NextQuestion() == nullptr);
     draft.assign(2048, U'x');
-    FixedSentenceProvider replay({prompt});
-    assert(replay.NextSentence()->text == U"A\nB");
+    BankSource replay({question});
+    assert(replay.NextQuestion()->text == U"A\nB");
 
-    TypingSession session{std::u32string(prompt->text)};
+    TypingRound session{std::u32string(question->text)};
     assert(session.Submit(U'\n') == InputResult::Ignored);
     assert(session.Submit(U'X') == InputResult::Incorrect);
     session.Backspace();
     assert(session.Submit(U'A') == InputResult::Correct);
     assert(session.Submit(U'\n') == InputResult::Correct);
     assert(session.Submit(U'x') == InputResult::Incorrect && session.Complete());
-    assert(session.Attempts() == 4 && session.Correct() == 2);
+    assert(session.InputCount() == 4 && session.CorrectCount() == 2);
     assert(session.Errors().size() == 2);
     session.Reset();
-    assert(!session.Started() && session.Next() == 0 && session.Sentence() == U"A\nB");
+    assert(!session.Started() && session.Position() == 0 && session.TargetText() == U"A\nB");
 
     if (argc > 1) CheckOcrFixtures(std::filesystem::u8path(argv[1]));
 }

@@ -18,12 +18,12 @@ enum class CatSetting {
 };
 enum class SettingChange { Idle, Applying, Failed };
 
-class ClackCompanion {
+class CatPreview {
 public:
-    explicit ClackCompanion(bool startPet = true);
-    ~ClackCompanion();
-    ClackCompanion(const ClackCompanion&) = delete;
-    ClackCompanion& operator=(const ClackCompanion&) = delete;
+    explicit CatPreview(bool startPet = true);
+    ~CatPreview();
+    CatPreview(const CatPreview&) = delete;
+    CatPreview& operator=(const CatPreview&) = delete;
 
     void Update(void* gameWindow, int previewTop, int previewHeight, bool showPreview, unsigned char opacity = 255);
     bool Ready() const { return thumbnail_ != nullptr; }
@@ -41,9 +41,10 @@ private:
         0, 1, 1, 0, 0, 1, 1, 0
     };
     std::chrono::steady_clock::time_point nextSettingsRead_{};
-    void* job_ = nullptr;
-    void* process_ = nullptr;
-    void* window_ = nullptr;
+    void* catJob_ = nullptr;
+    void* catProcess_ = nullptr;
+    void* gameWindow_ = nullptr;
+    void* catWindow_ = nullptr;
     void* thumbnail_ = nullptr;
     std::array<long, 8> thumbnailRects_{};
     unsigned char thumbnailOpacity_ = 255;
