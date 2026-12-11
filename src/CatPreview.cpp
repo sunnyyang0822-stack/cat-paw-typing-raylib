@@ -5,7 +5,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include "ClackCompanion.hpp"
+#include "CatPreview.hpp"
 
 #include <windows.h>
 #include <dwmapi.h>
@@ -228,12 +228,35 @@ BOOL CALLBACK FindPetWindow(HWND window, LPARAM parameter) {
     GetWindowThreadProcessId(window, &processId);
 
     wchar_t title[32]{};
-    if (processId != search.processId || !IsWindowVisible(window) ||
+    if (processId != search.processId ||
         !GetWindowTextW(window, title, 32) || std::wcscmp(title, L"Clack Clack") != 0) {
         return TRUE;
     }
     search.window = window;
     return FALSE;
+}
+
+HWND CreateCloakedOwner() {
+    const auto owner = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"",
+                                       WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!owner) return nullptr;
+    const BOOL cloak = TRUE;
+    if (FAILED(DwmSetWindowAttribute(owner, DWMWA_CLOAK, &cloak, sizeof(cloak)))) {
+        DestroyWindow(owner);
+        return nullptr;
+    }
+    ShowWindow(owner, SW_SHOWNOACTIVATE);
+    return owner;
+}
+
+bool AttachToCloakedOwner(HWND pet, HWND owner) {
+    // The foreign window inherits its owner's cloak and remains a DWM thumbnail source.
+    if (GetWindow(pet, GW_OWNER) != owner) {
+        SetWindowLongPtrW(pet, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner));
+    }
+    DWORD cloaked = 0;
+    return GetWindow(pet, GW_OWNER) == owner &&
+           SUCCEEDED(DwmGetWindowAttribute(pet, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked;
 }
 }  // namespace
 
@@ -251,12 +274,12 @@ DesktopWorkArea GetDesktopWorkArea() {
     return {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
 }
 
-ClackCompanion::ClackCompanion(bool startPet) {
+CatPreview::CatPreview(bool startPet) {
     ReadPreferences();
     if (startPet) Start();
 }
 
-void ClackCompanion::ReadPreferences() {
+void CatPreview::ReadPreferences() {
     static const std::regex field(R"json("([a-zA-Z]+)"\s*:\s*(?:"([a-zA-Z0-9-]+)"|(true|false)))json");
     const std::string document = ReadSettings(ClackSettingsPath());
     for (std::sregex_iterator next(document.begin(), document.end(), field), end; next != end; ++next) {
@@ -273,7 +296,7 @@ void ClackCompanion::ReadPreferences() {
     }
 }
 
-void ClackCompanion::Start() {
+void CatPreview::Start() {
     std::array<wchar_t, 32768> buffer{};
     const DWORD length = GetModuleFileNameW(nullptr, buffer.data(), buffer.size());
     if (length == 0 || length >= buffer.size()) {
@@ -282,6 +305,8 @@ void ClackCompanion::Start() {
     const fs::path build = fs::path(buffer.data()).parent_path().parent_path();
     const fs::path folder = build / L"clack-clack" / L"original";
     const fs::path exe = folder / L"clack-clack.exe";
+    gameWindow_ = CreateCloakedOwner();
+    if (!gameWindow_) return;
 
     std::unique_ptr<void, decltype(&CloseHandle)> job(CreateJobObjectW(nullptr, nullptr), CloseHandle);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
@@ -302,7 +327,7 @@ void ClackCompanion::Start() {
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof(startup);
     startup.StartupInfo.dwFlags = STARTF_USESHOWWINDOW;
-    startup.StartupInfo.wShowWindow = SW_SHOWNOACTIVATE;
+    startup.StartupInfo.wShowWindow = SW_HIDE;
     startup.lpAttributeList = attributes;
     PROCESS_INFORMATION info{};
     const bool started = UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
@@ -312,16 +337,16 @@ void ClackCompanion::Start() {
     DeleteProcThreadAttributeList(attributes);
     if (started) {
         CloseHandle(info.hThread);
-        job_ = job.release();
-        process_ = info.hProcess;
+        catJob_ = job.release();
+        catProcess_ = info.hProcess;
     }
 }
 
-ClackCompanion::~ClackCompanion() {
+CatPreview::~CatPreview() {
     Stop();
 }
 
-void ClackCompanion::Stop() {
+void CatPreview::Stop() {
     if (settingsHook_) {
         UnhookWinEvent(static_cast<HWINEVENTHOOK>(settingsHook_));
         settingsHook_ = nullptr;
@@ -330,28 +355,32 @@ void ClackCompanion::Stop() {
         DwmUnregisterThumbnail(thumbnail_);
         thumbnail_ = nullptr;
     }
-    if (process_ && window_) {
-        const auto pet = static_cast<HWND>(window_);
+    if (catProcess_ && catWindow_) {
+        const auto pet = static_cast<HWND>(catWindow_);
         DWORD owner = 0;
         GetWindowThreadProcessId(pet, &owner);
-        if (owner && owner == GetProcessId(process_)) {
+        if (owner && owner == GetProcessId(catProcess_)) {
             ShowWindowAsync(pet, SW_HIDE);
-            if (PostMessageW(pet, WM_CLOSE, 0, 0)) WaitForSingleObject(process_, 450);
+            if (PostMessageW(pet, WM_CLOSE, 0, 0)) WaitForSingleObject(catProcess_, 450);
         }
     }
-    if (job_) {
-        CloseHandle(job_);
-        job_ = nullptr;
+    if (catJob_) {
+        CloseHandle(catJob_);
+        catJob_ = nullptr;
     }
-    if (process_) {
-        WaitForSingleObject(process_, 1000);
-        CloseHandle(process_);
+    if (catProcess_) {
+        WaitForSingleObject(catProcess_, 1000);
+        CloseHandle(catProcess_);
     }
-    window_ = nullptr;
-    process_ = nullptr;
+    if (gameWindow_) {
+        DestroyWindow(static_cast<HWND>(gameWindow_));
+        gameWindow_ = nullptr;
+    }
+    catWindow_ = nullptr;
+    catProcess_ = nullptr;
 }
 
-void ClackCompanion::SetPreference(CatSetting setting, int value) {
+void CatPreview::SetPreference(CatSetting setting, int value) {
     if (!Ready() || settingsStatus_ == SettingChange::Applying ||
         Preference(setting) == value) return;
     requestedSetting_ = setting;
@@ -359,7 +388,7 @@ void ClackCompanion::SetPreference(CatSetting setting, int value) {
     commandSent_ = false;
     settingsStatus_ = SettingChange::Applying;
     settingsDeadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    const DWORD processId = GetProcessId(process_);
+    const DWORD processId = GetProcessId(catProcess_);
     PetSearch search{processId};
     EnumWindows(FindSettingsWindow, reinterpret_cast<LPARAM>(&search));
     if (search.window) {
@@ -380,11 +409,11 @@ void ClackCompanion::SetPreference(CatSetting setting, int value) {
     }
 }
 
-void ClackCompanion::UpdateSettings(void* gameWindow) {
+void CatPreview::UpdateSettings(void* gameWindow) {
     if (settingsStatus_ != SettingChange::Applying) return;
     const auto game = static_cast<HWND>(gameWindow);
     if (!settingsWindow_) {
-        PetSearch search{GetProcessId(process_)};
+        PetSearch search{GetProcessId(catProcess_)};
         EnumWindows(FindSettingsWindow, reinterpret_cast<LPARAM>(&search));
         settingsWindow_ = search.window;
     }
@@ -411,14 +440,14 @@ void ClackCompanion::UpdateSettings(void* gameWindow) {
     }
 }
 
-bool ClackCompanion::Starting() const {
-    return process_ && !thumbnail_ && WaitForSingleObject(process_, 0) == WAIT_TIMEOUT;
+bool CatPreview::Starting() const {
+    return catProcess_ && !thumbnail_ && WaitForSingleObject(catProcess_, 0) == WAIT_TIMEOUT;
 }
 
-void ClackCompanion::Update(void* gameWindow, int previewTop, int previewHeight, bool showPreview,
+void CatPreview::Update(void* gameWindow, int previewTop, int previewHeight, bool showPreview,
                             unsigned char opacity) {
     const auto game = static_cast<HWND>(gameWindow);
-    if (!game || !process_) {
+    if (!game || !catProcess_) {
         return;
     }
     const auto now = std::chrono::steady_clock::now();
@@ -427,27 +456,31 @@ void ClackCompanion::Update(void* gameWindow, int previewTop, int previewHeight,
         UpdateSettings(gameWindow);
         nextSettingsRead_ = now + std::chrono::milliseconds(250);
     }
-    if (WaitForSingleObject(process_, 0) != WAIT_TIMEOUT ||
-        (window_ && !IsWindow(static_cast<HWND>(window_)))) {
+    if (WaitForSingleObject(catProcess_, 0) != WAIT_TIMEOUT ||
+        (catWindow_ && !IsWindow(static_cast<HWND>(catWindow_)))) {
         if (thumbnail_) {
             DwmUnregisterThumbnail(thumbnail_);
             thumbnail_ = nullptr;
         }
-        window_ = nullptr;
+        catWindow_ = nullptr;
         return;
     }
 
     if (!thumbnail_) {
-        PetSearch search{GetProcessId(process_)};
+        PetSearch search{GetProcessId(catProcess_)};
         EnumWindows(FindPetWindow, reinterpret_cast<LPARAM>(&search));
         if (!search.window) {
+            return;
+        }
+        if (!AttachToCloakedOwner(search.window, static_cast<HWND>(gameWindow_))) {
+            ShowWindowAsync(search.window, SW_HIDE);
             return;
         }
         HTHUMBNAIL thumbnail = nullptr;
         if (FAILED(DwmRegisterThumbnail(game, search.window, &thumbnail))) {
             return;
         }
-        window_ = search.window;
+        catWindow_ = search.window;
         thumbnail_ = thumbnail;
         thumbnailRects_ = {};
         thumbnailVisible_ = false;
@@ -456,7 +489,7 @@ void ClackCompanion::Update(void* gameWindow, int previewTop, int previewHeight,
         }
     }
 
-    const auto pet = static_cast<HWND>(window_);
+    const auto pet = static_cast<HWND>(catWindow_);
     if (!showPreview || IsIconic(game)) {
         // A minimized window can report a zero-sized client area.
         if (IsWindowVisible(pet)) ShowWindowAsync(pet, SW_HIDE);
@@ -506,20 +539,13 @@ void ClackCompanion::Update(void* gameWindow, int previewTop, int previewHeight,
                                 middle + toPreview(properties.rcSource.top - sourceY),
                                 center + toPreview(properties.rcSource.right - sourceX),
                                 middle + toPreview(properties.rcSource.bottom - sourceY)};
-    // Map the preview midpoint to the source midpoint in screen coordinates.
-    // Clack-Clack uses the global cursor and remains behind the game window.
+    // Map the preview midpoint to the source midpoint for Clack-Clack's global cursor tracking.
     const int x = gameOrigin.x + center - sourceX;
     const int y = gameOrigin.y + middle - sourceY;
     RECT native{};
-    if (!GetWindowRect(pet, &native) || native.left != x || native.top != y ||
-        GetWindow(pet, GW_HWNDPREV) != game || !IsWindowVisible(pet) ||
-        (GetWindowLongPtrW(pet, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
-        if (GetWindowLongPtrW(pet, GWL_EXSTYLE) & WS_EX_TOPMOST) {
-            SetWindowPos(pet, HWND_NOTOPMOST, 0, 0, 0, 0,
-                         SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
-        }
-        SetWindowPos(pet, game, x, y, 0, 0,
-                     SWP_NOACTIVATE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
+    if (!GetWindowRect(pet, &native) || native.left != x || native.top != y || !IsWindowVisible(pet)) {
+        SetWindowPos(pet, nullptr, x, y, 0, 0,
+                     SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
     }
     const std::array<long, 8> rects{properties.rcSource.left, properties.rcSource.top,
                                    properties.rcSource.right, properties.rcSource.bottom,

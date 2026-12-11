@@ -1,7 +1,7 @@
 #pragma once
 
 #include "PracticeBank.hpp"
-#include "TypingSession.hpp"
+#include "TypingRound.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,51 +11,56 @@
 #include <string_view>
 #include <vector>
 
-class SentenceProvider {
+class QuestionSource {
 public:
-    virtual ~SentenceProvider() = default;
-    virtual const PracticePrompt* NextSentence() = 0;
+    virtual ~QuestionSource() = default;
+    virtual const Question* NextQuestion() = 0;
 };
 
-class FixedSentenceProvider final : public SentenceProvider {
+class BankSource final : public QuestionSource {
 public:
-    FixedSentenceProvider(PromptBank bank, std::size_t start, std::size_t count) {
+    BankSource(QuestionBank bank, std::size_t start, std::size_t count) {
         count = std::min(count, bank.size);
         for (std::size_t index = 0; index < count; ++index) {
-            prompts_.push_back(&bank.begin[(start + index) % bank.size]);
+            const auto bankIndex = (start + index) % bank.size;
+            questions_.push_back(&bank.begin[bankIndex]);
         }
     }
 
-    explicit FixedSentenceProvider(std::vector<const PracticePrompt*> prompts) : prompts_(std::move(prompts)) {}
+    explicit BankSource(std::vector<const Question*> questions) : questions_(std::move(questions)) {}
 
-    const PracticePrompt* NextSentence() override {
-        return next_ < prompts_.size() ? prompts_[next_++] : nullptr;
+    const Question* NextQuestion() override {
+        if (questionIndex_ == questions_.size()) return nullptr;
+
+        const auto* question = questions_[questionIndex_];
+        ++questionIndex_;
+        return question;
     }
 
 private:
-    std::vector<const PracticePrompt*> prompts_;
-    std::size_t next_ = 0;
+    std::vector<const Question*> questions_;
+    std::size_t questionIndex_ = 0;
 };
 
-inline constexpr std::string_view kCustomPromptId = "custom";
+inline constexpr std::string_view kCustomQuestionId = "custom";
 
-// Keep the prompt and its text at stable addresses for the round and its replays.
-class CustomSentenceProvider final : public SentenceProvider {
+// Keep the question and its text at stable addresses for the round and its replays.
+class CustomSource final : public QuestionSource {
 public:
-    CustomSentenceProvider(PracticeLanguage language, std::u32string text)
-        : text_(std::move(text)), prompt_{kCustomPromptId, language, text_} {}
-    CustomSentenceProvider(const CustomSentenceProvider&) = delete;
-    CustomSentenceProvider& operator=(const CustomSentenceProvider&) = delete;
+    CustomSource(PracticeLanguage language, std::u32string text)
+        : text_(std::move(text)), question_{kCustomQuestionId, language, text_} {}
+    CustomSource(const CustomSource&) = delete;
+    CustomSource& operator=(const CustomSource&) = delete;
 
-    const PracticePrompt* NextSentence() override {
+    const Question* NextQuestion() override {
         if (delivered_) return nullptr;
         delivered_ = true;
-        return &prompt_;
+        return &question_;
     }
 
 private:
     const std::u32string text_;
-    const PracticePrompt prompt_;
+    const Question question_;
     bool delivered_ = false;
 };
 
@@ -82,9 +87,9 @@ inline std::vector<MistakeTarget> TopMistakeTargets(const std::vector<TypingErro
     return ranked;
 }
 
-class MistakeSentenceProvider final : public SentenceProvider {
+class ReviewSource final : public QuestionSource {
 public:
-    MistakeSentenceProvider(PracticeLanguage language, const std::vector<TypingError>& errors)
+    ReviewSource(PracticeLanguage language, const std::vector<TypingError>& errors)
         : hasErrors_(!errors.empty()) {
         const auto ranked = TopMistakeTargets(errors);
         const auto bank = BankFor(language, RoundMode::Mistakes);
@@ -93,28 +98,29 @@ public:
             const auto& candidate = bank.begin[entry];
             std::array<bool, 3> coverage{};
             for (std::size_t index = 0; index < ranked.size(); ++index) {
-                coverage[index] = candidate.text.find(ranked[index].character) != std::u32string_view::npos;
+                const auto target = ranked[index].character;
+                coverage[index] = candidate.text.find(target) != std::u32string_view::npos;
             }
             // Compare the first target before the second and third.
-            // Equal coverage keeps the earlier sentence in the bank.
+            // Equal coverage keeps the earlier question in the bank.
             if (coverage > bestCoverage) {
                 bestCoverage = coverage;
-                prompt_ = &candidate;
+                question_ = &candidate;
             }
         }
     }
 
     bool HasErrors() const { return hasErrors_; }
-    bool HasSentence() const { return prompt_ != nullptr; }
+    bool HasQuestion() const { return question_ != nullptr; }
 
-    const PracticePrompt* NextSentence() override {
+    const Question* NextQuestion() override {
         if (delivered_) return nullptr;
         delivered_ = true;
-        return prompt_;
+        return question_;
     }
 
 private:
     bool hasErrors_;
-    const PracticePrompt* prompt_ = nullptr;
+    const Question* question_ = nullptr;
     bool delivered_ = false;
 };

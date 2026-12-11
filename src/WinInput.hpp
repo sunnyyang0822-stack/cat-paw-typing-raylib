@@ -8,12 +8,12 @@ struct PracticeFileSelection {
     bool failed = false;
 };
 
-class WindowsInput {
+class WinInput {
 public:
-    explicit WindowsInput(void* window);
-    ~WindowsInput();
-    WindowsInput(const WindowsInput&) = delete;
-    WindowsInput& operator=(const WindowsInput&) = delete;
+    explicit WinInput(void* window);
+    ~WinInput();
+    WinInput(const WinInput&) = delete;
+    WinInput& operator=(const WinInput&) = delete;
 
     void EnterChinese();
     void LeaveChinese();
@@ -34,9 +34,9 @@ private:
     void ClearPinyin();
     void UpdateCandidatePosition() const;
 
-    void* window_;
-    void* previousLayout_ = nullptr;
-    void* chineseLayout_ = nullptr;
+    void* gameWindow_;
+    void* layoutBeforeSwitch_ = nullptr;
+    void* selectedChineseLayout_ = nullptr;
     bool composing_ = false;
     bool imeActivity_ = false;
     bool chinesePractice_ = false;

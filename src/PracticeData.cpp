@@ -1,4 +1,4 @@
-#include "PracticeProfile.hpp"
+#include "PracticeData.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
@@ -55,14 +55,14 @@ bool ReadRound(std::istringstream& row, PracticeRoundSummary& round) {
     unsigned int language = 0, mode = 0;
     if (!ReadUnsigned(row, language) || language > static_cast<unsigned int>(PracticeLanguage::English) ||
         !ReadUnsigned(row, mode) || mode > static_cast<unsigned int>(RoundMode::Mistakes) ||
-        !ReadUnsigned(row, round.durationMilliseconds) || !ReadUnsigned(row, round.attempts) ||
-        !ReadUnsigned(row, round.correct) || round.attempts == 0 || round.correct > round.attempts) {
+        !ReadUnsigned(row, round.durationMs) || !ReadUnsigned(row, round.inputCount) ||
+        !ReadUnsigned(row, round.correctCount) || round.inputCount == 0 || round.correctCount > round.inputCount) {
         return false;
     }
     round.language = static_cast<PracticeLanguage>(language);
     round.mode = static_cast<RoundMode>(mode);
-    const auto lastBucket = round.durationMilliseconds / kRhythmBucketMilliseconds;
-    auto remaining = round.correct;
+    const auto lastBucket = round.durationMs / kBucketMs;
+    auto remaining = round.correctCount;
     while (!(row >> std::ws).eof()) {
         std::uint64_t index = 0;
         std::size_t count = 0;
@@ -76,14 +76,14 @@ bool ReadRound(std::istringstream& row, PracticeRoundSummary& round) {
 }
 }  // namespace
 
-PracticeProfile::PracticeProfile() {
+PracticeData::PracticeData() {
     if (const auto* local = _wgetenv(L"LOCALAPPDATA"); local && *local) {
-        path_ = std::filesystem::path(local) / L"CatPawTyping" / L"practice-profile.txt";
+        savePath_ = std::filesystem::path(local) / L"CatPawTyping" / L"practice-profile.txt";
     }
     readFailed_ = !Read(data_);
 }
 
-std::vector<ReviewEntry> PracticeProfile::QueueFor(PracticeLanguage language) const {
+std::vector<ReviewEntry> PracticeData::QueueFor(PracticeLanguage language) const {
     std::vector<ReviewEntry> ranked;
     for (const auto& [key, entry] : data_.queue) {
         if (key.first == language) ranked.push_back(entry);
@@ -95,9 +95,9 @@ std::vector<ReviewEntry> PracticeProfile::QueueFor(PracticeLanguage language) co
     return ranked;
 }
 
-bool PracticeProfile::Read(Data& data) const {
-    if (path_.empty()) return false;
-    std::ifstream input(path_);
+bool PracticeData::Read(Data& data) const {
+    if (savePath_.empty()) return false;
+    std::ifstream input(savePath_);
     if (!input) {
         // A missing file is the normal state before the first completed round.
         return errno == ENOENT;
@@ -137,8 +137,8 @@ bool PracticeProfile::Read(Data& data) const {
     return true;
 }
 
-bool PracticeProfile::Save(const Data& data) const {
-    auto temp = path_;
+bool PracticeData::Save(const Data& data) const {
+    auto temp = savePath_;
     temp += L".tmp";
     std::ofstream output(temp, std::ios::trunc);
     output << "CATPAW_PROFILE 2\n";
@@ -149,22 +149,23 @@ bool PracticeProfile::Save(const Data& data) const {
     }
     for (const auto& round : data.history) {
         output << 'R' << ' ' << static_cast<int>(round.language) << ' ' << static_cast<int>(round.mode)
-               << ' ' << round.durationMilliseconds << ' ' << round.attempts << ' ' << round.correct;
+               << ' ' << round.durationMs << ' ' << round.inputCount << ' ' << round.correctCount;
         for (const auto& [bucket, count] : round.correctByBucket) output << ' ' << bucket << ' ' << count;
         output << '\n';
     }
     output.close();
-    return output && MoveFileExW(temp.c_str(), path_.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    return output && MoveFileExW(temp.c_str(), savePath_.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 }
 
-void PracticeProfile::RecordCompletion(PracticeLanguage language, RoundMode mode,
-                                       const TypingSession& session) {
+void PracticeData::RecordCompletion(PracticeLanguage language,
+                                    RoundMode mode,
+                                    const TypingRound& session) {
     saveFailed_ = true;
-    if (path_.empty()) return;
+    if (savePath_.empty()) return;
     std::error_code error;
-    std::filesystem::create_directories(path_.parent_path(), error);
+    std::filesystem::create_directories(savePath_.parent_path(), error);
     if (error) return;
-    auto lockPath = path_;
+    auto lockPath = savePath_;
     lockPath += L".lock";
     const ProfileLock lock(lockPath);
     if (!lock.Locked()) return;
@@ -185,7 +186,7 @@ void PracticeProfile::RecordCompletion(PracticeLanguage language, RoundMode mode
         for (auto it = updated.queue.begin(); it != updated.queue.end();) {
             auto& [key, entry] = *it;
             const bool clean = key.first == language && !misses.count(entry.character) &&
-                               session.Sentence().find(entry.character) != std::u32string::npos;
+                               session.TargetText().find(entry.character) != std::u32string::npos;
             if (clean && ++entry.cleanRounds == kCleanRoundsToReduce) {
                 entry.cleanRounds = 0;
                 if (--entry.priority == 0) {
@@ -197,8 +198,10 @@ void PracticeProfile::RecordCompletion(PracticeLanguage language, RoundMode mode
         }
     }
 
-    updated.history.push_back({language, mode, session.DurationMilliseconds(), session.Attempts(),
-                               session.Correct(), session.Rhythm()});
+    PracticeRoundSummary summary{
+        language, mode, session.DurationMs(), session.InputCount(), session.CorrectCount(), session.Rhythm()
+    };
+    updated.history.push_back(std::move(summary));
     if (Save(updated)) {
         data_ = std::move(updated);
         saveFailed_ = false;

@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-inline constexpr std::uint64_t kRhythmBucketMilliseconds = 1000;
+inline constexpr std::uint64_t kBucketMs = 1000;
 using RhythmBuckets = std::map<std::uint64_t, std::size_t>;
 
 enum class InputResult { Ignored, Incorrect, Correct };
@@ -22,34 +22,43 @@ struct TypingError {
     std::size_t count;
 };
 
-class TypingSession {
+class TypingRound {
 public:
     using Clock = std::chrono::steady_clock;
 
-    explicit TypingSession(std::u32string sentence)
-        : sentence_(std::move(sentence)), typed_(sentence_.size(), U'\0') {}
+    explicit TypingRound(std::u32string targetText)
+        : targetText_(std::move(targetText)), typedText_(targetText_.size(), U'\0') {}
 
-    InputResult Submit(char32_t character, Clock::time_point now = Clock::now()) {
+    InputResult Submit(char32_t character,
+                       Clock::time_point now = Clock::now()) {
         if (Complete()) return InputResult::Ignored;
-        const char32_t expected = sentence_[next_];
-        if ((character < U' ' && !(character == U'\n' && expected == U'\n')) ||
-            (character >= 0x7f && character <= 0x9f) ||
-            (character >= 0xd800 && character <= 0xdfff) || character > 0x10ffff) {
+
+        const char32_t expected = targetText_[pos_];
+        const bool expectedNewline = character == U'\n' && expected == U'\n';
+        const bool control = character < U' ' || (character >= 0x7f && character <= 0x9f);
+        const bool invalidUnicode = (character >= 0xd800 && character <= 0xdfff) ||
+                                    character > 0x10ffff;
+        if ((control && !expectedNewline) || invalidUnicode) {
             return InputResult::Ignored;
         }
+
         if (!startedAt_) {
             startedAt_ = now;
         }
-        ++attempts_;
+        ++inputCount_;
+        typedText_[pos_] = character;
+
         const bool matches = character == expected;
-        typed_[next_] = character;
         if (matches) {
-            ++correct_;
-            ++rhythm_[MillisecondsSinceStart(now) / kRhythmBucketMilliseconds];
+            ++correctCount_;
+            const auto elapsedMs = ElapsedMs(now);
+            const auto bucket = elapsedMs / kBucketMs;
+            ++rhythm_[bucket];
         } else {
             ++errors_[{expected, character}];
         }
-        ++next_;
+
+        ++pos_;
         if (Complete()) {
             finishedAt_ = now;
         }
@@ -57,35 +66,35 @@ public:
     }
 
     void Backspace() {
-        if (!Complete() && next_ > 0) {
-            typed_[--next_] = U'\0';
+        if (!Complete() && pos_ > 0) {
+            typedText_[--pos_] = U'\0';
         }
     }
 
     void Reset() {
-        next_ = 0;
-        attempts_ = 0;
-        correct_ = 0;
-        std::fill(typed_.begin(), typed_.end(), U'\0');
+        pos_ = 0;
+        inputCount_ = 0;
+        correctCount_ = 0;
+        std::fill(typedText_.begin(), typedText_.end(), U'\0');
         errors_.clear();
         rhythm_.clear();
         startedAt_.reset();
         finishedAt_.reset();
     }
 
-    const std::u32string& Sentence() const { return sentence_; }
-    std::size_t Next() const { return next_; }
-    std::size_t Attempts() const { return attempts_; }
-    std::size_t Correct() const { return correct_; }
-    char32_t LastCharacter() const { return next_ > 0 ? typed_[next_ - 1] : U'\0'; }
-    bool Incorrect() const { return next_ > 0 && IncorrectAt(next_ - 1); }
-    bool IncorrectAt(std::size_t index) const { return index < next_ && typed_[index] != sentence_[index]; }
+    const std::u32string& TargetText() const { return targetText_; }
+    std::size_t Position() const { return pos_; }
+    std::size_t InputCount() const { return inputCount_; }
+    std::size_t CorrectCount() const { return correctCount_; }
+    char32_t LastCharacter() const { return pos_ > 0 ? typedText_[pos_ - 1] : U'\0'; }
+    bool Incorrect() const { return pos_ > 0 && IncorrectAt(pos_ - 1); }
+    bool IncorrectAt(std::size_t index) const { return index < pos_ && typedText_[index] != targetText_[index]; }
     const RhythmBuckets& Rhythm() const { return rhythm_; }
-    std::uint64_t DurationMilliseconds() const {
-        return finishedAt_ ? MillisecondsSinceStart(*finishedAt_) : 0;
+    std::uint64_t DurationMs() const {
+        return finishedAt_ ? ElapsedMs(*finishedAt_) : 0;
     }
     bool Started() const { return startedAt_.has_value(); }
-    bool Complete() const { return next_ == sentence_.size(); }
+    bool Complete() const { return pos_ == targetText_.size(); }
 
     std::vector<TypingError> Errors() const {
         std::vector<TypingError> records;
@@ -107,7 +116,7 @@ public:
     }
 
     double Accuracy() const {
-        return attempts_ == 0 ? 0.0 : 100.0 * correct_ / attempts_;
+        return inputCount_ == 0 ? 0.0 : 100.0 * correctCount_ / inputCount_;
     }
 
     double ElapsedSeconds() const {
@@ -119,15 +128,16 @@ public:
     }
 
 private:
-    std::uint64_t MillisecondsSinceStart(Clock::time_point now) const {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(now - *startedAt_).count();
+    std::uint64_t ElapsedMs(Clock::time_point now) const {
+        const auto elapsed = now - *startedAt_;
+        return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
     }
 
-    std::u32string sentence_;
-    std::vector<char32_t> typed_;
-    std::size_t next_ = 0;
-    std::size_t attempts_ = 0;
-    std::size_t correct_ = 0;
+    std::u32string targetText_;
+    std::vector<char32_t> typedText_;
+    std::size_t pos_ = 0;
+    std::size_t inputCount_ = 0;
+    std::size_t correctCount_ = 0;
     std::map<std::pair<char32_t, char32_t>, std::size_t> errors_;
     RhythmBuckets rhythm_;
     std::optional<Clock::time_point> startedAt_;

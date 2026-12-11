@@ -1,4 +1,4 @@
-#include "WindowsInput.hpp"
+#include "WinInput.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
@@ -16,7 +16,7 @@ constexpr UINT_PTR kInputSubclass = 1;
 
 LRESULT CALLBACK InputWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam,
                                  UINT_PTR, DWORD_PTR ref) {
-    auto& input = *reinterpret_cast<WindowsInput*>(ref);
+    auto& input = *reinterpret_cast<WinInput*>(ref);
     input.ObserveMessage(message, wParam, lParam);
     return DefSubclassProc(window, message, wParam, lParam);
 }
@@ -32,27 +32,26 @@ bool UsesWindowInputLayout() {
 }
 }  // namespace
 
-WindowsInput::WindowsInput(void* window) : window_(window) {
-    SetWindowSubclass(static_cast<HWND>(window_), InputWindowProc, kInputSubclass,
+WinInput::WinInput(void* window) : gameWindow_(window) {
+    SetWindowSubclass(static_cast<HWND>(gameWindow_), InputWindowProc, kInputSubclass,
                       reinterpret_cast<DWORD_PTR>(this));
 }
 
-WindowsInput::~WindowsInput() {
-    // Windows handles the input layout after the game window loses focus.
-    CancelComposition();
-    ClearCandidateCaret();
-    RemoveWindowSubclass(static_cast<HWND>(window_), InputWindowProc, kInputSubclass);
+WinInput::~WinInput() {
+    // Restore only a layout the game selected in per-window input mode.
+    LeaveChinese();
+    RemoveWindowSubclass(static_cast<HWND>(gameWindow_), InputWindowProc, kInputSubclass);
 }
 
-bool WindowsInput::CapsLockOn() {
+bool WinInput::CapsLockOn() {
     return (GetKeyState(VK_CAPITAL) & 1) != 0;
 }
 
-PracticeFileSelection WindowsInput::SelectPracticeFile() const {
+PracticeFileSelection WinInput::SelectPracticeFile() const {
     std::wstring path(32768, L'\0');
     OPENFILENAMEW dialog{};
     dialog.lStructSize = sizeof(dialog);
-    dialog.hwndOwner = static_cast<HWND>(window_);
+    dialog.hwndOwner = static_cast<HWND>(gameWindow_);
     dialog.lpstrFilter =
         L"Practice files\0*.jpg;*.jpeg;*.png;*.bmp;*.tif;*.tiff;*.heic;*.pdf;*.docx;*.doc;*.txt\0"
         L"Photos\0*.jpg;*.jpeg;*.png;*.bmp;*.tif;*.tiff;*.heic\0"
@@ -64,11 +63,11 @@ PracticeFileSelection WindowsInput::SelectPracticeFile() const {
     return {std::filesystem::path(path.c_str()), false};
 }
 
-void WindowsInput::EnterChinese() {
+void WinInput::EnterChinese() {
     chinesePractice_ = true;
     ClearPinyin();
     // A shared layout also applies to other apps. Leave that choice to Windows.
-    if (!UsesWindowInputLayout() || GetForegroundWindow() != window_) {
+    if (!UsesWindowInputLayout() || GetForegroundWindow() != gameWindow_) {
         return;
     }
     const HKL current = GetKeyboardLayout(0);
@@ -83,28 +82,28 @@ void WindowsInput::EnterChinese() {
     for (int index = 0; index < count; ++index) {
         const HKL layout = layouts[index];
         if (IsChineseIme(layout) && ActivateKeyboardLayout(layout, 0)) {
-            previousLayout_ = current;
-            chineseLayout_ = layout;
+            layoutBeforeSwitch_ = current;
+            selectedChineseLayout_ = layout;
             return;
         }
     }
 }
 
-void WindowsInput::LeaveChinese() {
+void WinInput::LeaveChinese() {
     CancelComposition();
     ClearCandidateCaret();
     chinesePractice_ = false;
-    if (previousLayout_ && UsesWindowInputLayout() && GetForegroundWindow() == window_ &&
-        GetKeyboardLayout(0) == chineseLayout_) {
-        ActivateKeyboardLayout(static_cast<HKL>(previousLayout_), 0);
+    if (layoutBeforeSwitch_ && UsesWindowInputLayout() && GetForegroundWindow() == gameWindow_ &&
+        GetKeyboardLayout(0) == selectedChineseLayout_) {
+        ActivateKeyboardLayout(static_cast<HKL>(layoutBeforeSwitch_), 0);
     }
-    previousLayout_ = nullptr;
-    chineseLayout_ = nullptr;
+    layoutBeforeSwitch_ = nullptr;
+    selectedChineseLayout_ = nullptr;
 }
 
-void WindowsInput::CancelComposition() {
+void WinInput::CancelComposition() {
     if (composing_ || !observedPinyin_.empty()) {
-        const auto window = static_cast<HWND>(window_);
+        const auto window = static_cast<HWND>(gameWindow_);
         if (const HIMC context = ImmGetContext(window)) {
             ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
             ImmReleaseContext(window, context);
@@ -113,13 +112,13 @@ void WindowsInput::CancelComposition() {
     ClearPinyin();
 }
 
-void WindowsInput::ClearPinyin() {
+void WinInput::ClearPinyin() {
     composing_ = false;
     pinyin_.clear();
     observedPinyin_.clear();
 }
 
-void WindowsInput::ObservePinyinKey(unsigned int key) {
+void WinInput::ObservePinyinKey(unsigned int key) {
     if (key >= 'A' && key <= 'Z') {
         if (observedPinyin_.size() < 128) observedPinyin_.push_back(static_cast<char>(key - 'A' + 'a'));
     } else if (key == VK_BACK && !observedPinyin_.empty()) {
@@ -129,8 +128,8 @@ void WindowsInput::ObservePinyinKey(unsigned int key) {
     }
 }
 
-void WindowsInput::ReadComposition() {
-    const auto window = static_cast<HWND>(window_);
+void WinInput::ReadComposition() {
+    const auto window = static_cast<HWND>(gameWindow_);
     const HIMC context = ImmGetContext(window);
     if (!context) return;
     // Prefer the reading string when an IME displays converted characters in its composition.
@@ -157,35 +156,35 @@ void WindowsInput::ReadComposition() {
     ImmReleaseContext(window, context);
 }
 
-void WindowsInput::PlaceCandidates(int left, int top, int right, int bottom) {
+void WinInput::PlaceCandidates(int left, int top, int right, int bottom) {
     const bool moved = left != candidateLeft_ || top != candidateTop_ ||
                        right != candidateRight_ || bottom != candidateBottom_;
     candidateLeft_ = left;
     candidateTop_ = top;
     candidateRight_ = right;
     candidateBottom_ = bottom;
-    if (chinesePractice_ && GetFocus() == window_) {
+    if (chinesePractice_ && GetFocus() == gameWindow_) {
         // Some IMEs follow the native caret instead of the IMM placement forms.
         const int height = bottom - top;
         const bool recreate = caretHeight_ != height;
         if (recreate) {
             ClearCandidateCaret();
-            if (CreateCaret(static_cast<HWND>(window_), nullptr, 1, height)) caretHeight_ = height;
+            if (CreateCaret(static_cast<HWND>(gameWindow_), nullptr, 1, height)) caretHeight_ = height;
         }
         if (caretHeight_ && (moved || recreate)) SetCaretPos(left, top);
     }
     if (moved && composing_) UpdateCandidatePosition();
 }
 
-void WindowsInput::ClearCandidateCaret() {
+void WinInput::ClearCandidateCaret() {
     if (!caretHeight_) return;
     DestroyCaret();
     caretHeight_ = 0;
 }
 
-void WindowsInput::UpdateCandidatePosition() const {
+void WinInput::UpdateCandidatePosition() const {
     // Keep the system candidate list clear of the entire scaled character cell.
-    const auto window = static_cast<HWND>(window_);
+    const auto window = static_cast<HWND>(gameWindow_);
     if (const HIMC context = ImmGetContext(window)) {
         COMPOSITIONFORM composition{};
         composition.dwStyle = CFS_POINT;
@@ -200,7 +199,7 @@ void WindowsInput::UpdateCandidatePosition() const {
     }
 }
 
-void WindowsInput::ObserveMessage(unsigned int message, unsigned long long parameter, unsigned long long flags) {
+void WinInput::ObserveMessage(unsigned int message, unsigned long long parameter, unsigned long long flags) {
     if (message == WM_KILLFOCUS) ClearCandidateCaret();
     if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && !(flags & (1ULL << 30))) {
         ++keyPresses_;
