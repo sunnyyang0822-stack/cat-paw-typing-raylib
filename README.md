@@ -44,9 +44,9 @@ Clack-Clack 是可选第三方程序，负责提供原版猫、键盘画面与�
 
 「键鼠与隐私」提供按键气泡、键帽刻字、暂停键鼠同步和隐私模式。「声音」提供键盘声开关、音色、音量及试听。带 Clack-Clack 的构建会在本地提取并校验原版 MX Clear 和 MX Blue 键盘录音，练习按键由 C++ 和 raylib 播放。独立练习可复用已提取的录音，音效偏好保存在本机用户目录。
 
-- `TypingSession` 保存练习句子，管理字符判定、进度、计时、统计和重置。
-- `WindowsInput` 定位系统输入法的候选窗，保护输入法使用的控制键。已提交字符统一由 raylib 读取。
-- `ClackCompanion` 负责启动 Clack-Clack、显示它的原版窗口预览，并在退出时关闭该进程。
+- `TypingRound` 保存练习句子，管理字符判定、进度、计时、统计和重置。
+- `WinInput` 定位系统输入法的候选窗，保护输入法使用的控制键。已提交字符统一由 raylib 读取。
+- `CatPreview` 负责启动 Clack-Clack、显示它的原版窗口预览，并在退出时关闭该进程。
 
 ## 「我的」复习队列
 
@@ -74,3 +74,14 @@ Clack-Clack 是可选第三方程序，负责提供原版猫、键盘画面与�
 - [raylib 5.5 发布页](https://github.com/raysan5/raylib/releases/tag/5.5) · zlib 许可，构建目录保留 `raylib-LICENSE.txt`。
 - [Clack-Clack 官方 Windows 发布页](https://github.com/Chingyim/Clack-Clack/releases/tag/v0.2.35) · 原版程序按需从上游下载，项目仓库保存课程练习和窗口联动代码。
 - [金山打字通官网](https://www.51dzt.com/) · 练习设计参考。
+
+## 课程版本归档
+
+[演示视频对应的源码](https://github.com/sunnyyang0822-stack/cat-paw-typing-raylib/tree/course-demo) 固定在 `82bda78`。日常开发使用 `main`，历史版本可在 [GitHub 标签页](https://github.com/sunnyyang0822-stack/cat-paw-typing-raylib/tags) 查看。
+
+| 标签 | 开发阶段 | 提交 |
+| --- | --- | --- |
+| `archive/issue-13` | 自定义练习文件导入 | `1eda95f` |
+| `archive/issues-14-15` | 复习队列和练习节奏 | `4879123` |
+| `archive/merge-14-15` | 合并自定义练习与个人练习记录 | `76410a2` |
+| `archive/mixed-import` | 中英文混排导入实验，单独保留供对照 | `553ed67` |

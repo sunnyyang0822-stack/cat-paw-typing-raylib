@@ -10,3 +10,10 @@
 *.exe
 *.obj
 *.pdb
+
+# 仅在本机保留历史工作树和课程提交材料
+/.local-archive/
+/*.doc
+/*.docx
+/*.zip
+/猫爪打字练习_图源/
